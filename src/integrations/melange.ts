@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { globSync } from 'glob';
-import yaml from 'js-yaml';
+import { load } from 'js-yaml';
 import { runCommand } from '../core/process';
 import { PackageDoc, PackageInfo } from '../types';
 
@@ -19,7 +19,7 @@ export interface PackageDiscoveryResult {
 
 export function loadPackageDoc(file: string): PackageDoc | undefined {
   const raw = fs.readFileSync(file, 'utf8');
-  return yaml.load(raw) as PackageDoc | undefined;
+  return load(raw) as PackageDoc | undefined;
 }
 
 export function findMelangePackages(repoPath: string): PackageDiscoveryResult {
@@ -37,7 +37,7 @@ export function findMelangePackages(repoPath: string): PackageDiscoveryResult {
     let raw = '';
     try {
       raw = fs.readFileSync(file, 'utf8');
-      const doc = yaml.load(raw) as PackageDoc | undefined;
+      const doc = load(raw) as PackageDoc | undefined;
       if (!doc || !(doc.package || doc.Package) || !doc.update) continue;
 
       const name = doc.package?.name || doc.Package?.name || path.basename(file);
