@@ -1,7 +1,7 @@
 import { Octokit } from '@octokit/rest';
-import semver from 'semver';
+import { pickHighestVersion } from '../discovery/version';
 
-interface GithubReleaseOptions {
+export interface GithubReleaseOptions {
   useTag?: boolean;
   tagFilterPrefix?: string;
   tag_filter_prefix?: string;
@@ -9,42 +9,73 @@ interface GithubReleaseOptions {
   tag_filter_contains?: string;
 }
 
-export async function getLatestGithubRelease(owner: string, repo: string, octo?: Octokit, options: GithubReleaseOptions = {}): Promise<string> {
-  const client = octo || new Octokit();
-  const useTag = !!options.useTag;
-  const filterPrefix = options.tagFilterPrefix || options.tag_filter_prefix;
-  const filterContains = options.tagFilterContains || options.tag_filter_contains;
-
-  if (useTag) {
-    const tags = await client.paginate(client.repos.listTags, { owner, repo, per_page: 100 });
-    const filtered = (tags || []).filter((t) => {
-      const name = t.name || '';
-      if (filterPrefix && !name.startsWith(filterPrefix)) return false;
-      if (filterContains && !name.includes(filterContains)) return false;
-      return true;
-    });
-    return pickLatestTag(filtered.map((tag) => tag.name || ''));
-  }
-
-  const releases = await client.repos.listReleases({ owner, repo, per_page: 100 });
-  for (const r of releases.data) {
-    if (!r.draft && !r.prerelease) {
-      const candidate = r.tag_name || r.name || '';
-      if (filterPrefix && !candidate.startsWith(filterPrefix)) continue;
-      if (filterContains && !candidate.includes(filterContains)) continue;
-      return candidate;
-    }
-  }
-  return '';
+interface ReleaseLike {
+  draft?: boolean;
+  prerelease?: boolean;
+  tag_name?: string | null;
+  name?: string | null;
 }
 
-function pickLatestTag(tags: string[]): string {
-  const stable = tags.filter((tag) => !/(alpha|beta|rc|dev|preview|snapshot)/i.test(tag));
-  const candidates = (stable.length > 0 ? stable : tags)
-    .map((tag) => ({ tag, version: semver.coerce(tag) }))
-    .filter((candidate): candidate is { tag: string; version: semver.SemVer } => Boolean(candidate.version));
+interface TagLike {
+  name?: string;
+}
 
-  if (candidates.length === 0) return tags[0] || '';
-  candidates.sort((a, b) => semver.rcompare(a.version, b.version));
-  return candidates[0].tag;
+function filters(options: GithubReleaseOptions): {
+  prefix: string;
+  contains: string;
+} {
+  return {
+    prefix: options.tagFilterPrefix || options.tag_filter_prefix || '',
+    contains: options.tagFilterContains || options.tag_filter_contains || '',
+  };
+}
+
+function matches(value: string, options: GithubReleaseOptions): boolean {
+  const { prefix, contains } = filters(options);
+  if (prefix && !value.startsWith(prefix)) return false;
+  if (contains && !value.includes(contains)) return false;
+  return true;
+}
+
+export async function getGithubReleaseVersions(
+  owner: string,
+  repo: string,
+  octo?: Octokit,
+  options: GithubReleaseOptions = {},
+): Promise<string[]> {
+  const client = octo || new Octokit();
+
+  if (options.useTag) {
+    const tags = (await client.paginate(client.rest.repos.listTags, {
+      owner,
+      repo,
+      per_page: 100,
+    })) as TagLike[];
+    return (tags || []).map((tag) => tag.name || '').filter((name) => name && matches(name, options));
+  }
+
+  const releases = (await client.paginate(client.rest.repos.listReleases, {
+    owner,
+    repo,
+    per_page: 100,
+  })) as ReleaseLike[];
+  return (releases || [])
+    .filter((release) => !release.draft && !release.prerelease)
+    .map((release) => release.tag_name || release.name || '')
+    .filter((name) => name && matches(name, options));
+}
+
+function looksPrerelease(version: string): boolean {
+  return /(?:alpha|beta|rc|dev|preview|snapshot|nightly)(?:[._+-]?\d|$)/i.test(version);
+}
+
+export async function getLatestGithubRelease(
+  owner: string,
+  repo: string,
+  octo?: Octokit,
+  options: GithubReleaseOptions = {},
+): Promise<string> {
+  const versions = await getGithubReleaseVersions(owner, repo, octo, options);
+  const stable = versions.filter((version) => !looksPrerelease(version));
+  return pickHighestVersion(stable.length > 0 ? stable : versions) || '';
 }

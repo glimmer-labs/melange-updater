@@ -1,8 +1,9 @@
 import path from 'path';
 import { Octokit } from '@octokit/rest';
 import { RuntimeInputs } from '../core/inputs';
-import { ensureDockerAvailable, failAndExit } from '../core/actionUtils';
+import { registerSecret } from '../core/redaction';
 import { createLogger } from '../core/logger';
+import { MelangeInstaller } from '../integrations/melangeInstaller';
 import { WorkflowContext } from './types';
 
 export function createWorkflowContext(inputs: RuntimeInputs): WorkflowContext {
@@ -10,15 +11,24 @@ export function createWorkflowContext(inputs: RuntimeInputs): WorkflowContext {
   const absRepoPath = path.resolve(process.cwd(), inputs.repoPath);
   logger.info('Repository path:', absRepoPath);
 
-  const dockerError = ensureDockerAvailable();
-  if (dockerError) {
-    failAndExit(dockerError);
-  }
+  registerSecret(inputs.token);
+  registerSecret(inputs.releaseMonitorToken);
 
+  const octo = new Octokit({
+    auth: inputs.token,
+    request: { timeout: 20_000 },
+  });
   return {
     absRepoPath,
-    octo: new Octokit({ auth: inputs.token }),
+    octo,
     issueTracker: new Set<string>(),
     logger,
+    melangeInstaller: new MelangeInstaller({
+      client: octo,
+      logger: createLogger('melange'),
+      requestedVersion: inputs.melangeVersion,
+      cacheEnabled: inputs.melangeCache,
+      env: process.env,
+    }),
   };
 }

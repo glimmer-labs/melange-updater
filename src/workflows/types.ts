@@ -1,16 +1,18 @@
 import { Octokit } from '@octokit/rest';
 import { Logger } from '../core/logger';
-import { findMelangePackages } from '../integrations/melange';
+import { PackageInfo } from '../types';
 import { UpdateMap } from '../types';
+import { MelangeInstaller } from '../integrations/melangeInstaller';
 
 export interface WorkflowContext {
   absRepoPath: string;
   octo: Octokit;
   issueTracker: Set<string>;
   logger: Logger;
+  melangeInstaller: MelangeInstaller;
 }
 
-export type PackageMap = ReturnType<typeof findMelangePackages>;
+export type PackageMap = Record<string, PackageInfo>;
 
 export interface PackageError {
   name: string;
@@ -24,8 +26,16 @@ export interface DiscoveryResult {
   packageErrors: PackageError[];
 }
 
+export type PullRequestStatus = 'created' | 'updated' | 'reused' | 'suppressed';
+
+export interface PullRequestResult {
+  name: string;
+  url: string;
+  status: PullRequestStatus;
+}
+
 export interface PrWorkflowResult {
-  createdPRs: { name: string; url: string }[];
+  pullRequests: PullRequestResult[];
   failedPackages: string[];
   packageErrors: PackageError[];
 }

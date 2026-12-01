@@ -14,7 +14,9 @@ describe('pipeline helpers', () => {
   });
 
   it('extracts branch from git-checkout step', () => {
-    const branch = getGitBranchFromPipeline({ pipeline: samplePipeline } as any);
+    const branch = getGitBranchFromPipeline({
+      pipeline: samplePipeline,
+    } as any);
     expect(branch).toBe('main');
   });
 

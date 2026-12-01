@@ -1,17 +1,8 @@
-import semver from 'semver';
 import { UpdateConfig } from '../types';
 
 const DEFAULT_IGNORE_REGEX_PATTERNS = [
-  '*alpha*',
-  '*rc*',
-  '*beta*',
-  '*pre*',
-  '*preview*',
-  '*dev*',
-  '*nightly*',
-  '*snapshot*',
-  '*eap*',
-  '*canary*',
+  // Require a version boundary so values such as "source" do not match "rc".
+  '(?:^|[._+-])(?:alpha|beta|rc|pre|preview|dev|nightly|snapshot|eap|canary)(?:[._+-]?\\d|$|[._+-])|(?:alpha|beta|rc)(?=\\d)',
 ];
 
 function stripAffixes(cfg: { strip_prefix?: string; strip_suffix?: string } | undefined, v: string): string {
@@ -34,8 +25,10 @@ function applyVersionTransformsList(list: { match: string; replace: string }[] |
     try {
       const re = new RegExp(rule.match);
       out = out.replace(re, rule.replace);
-    } catch (_) {
-      // ignore bad regex
+    } catch (error) {
+      throw new Error(
+        `Invalid version_transform regex "${rule.match}": ${error instanceof Error ? error.message : String(error)}`,
+      );
     }
   }
   return out;
@@ -69,11 +62,7 @@ export function applyTransforms(updateConfig: UpdateConfig | undefined, versionS
     v = applyVersionTransformsList(updateConfig.version_transform, v);
   }
 
-  if (!semver.valid(v)) {
-    const coerced = semver.coerce(v);
-    if (coerced) v = coerced.version;
-  }
-  return v;
+  return v.trim();
 }
 
 function resolveIgnorePatterns(updateConfig: UpdateConfig | undefined): string[] {
@@ -81,7 +70,11 @@ function resolveIgnorePatterns(updateConfig: UpdateConfig | undefined): string[]
   return [...DEFAULT_IGNORE_REGEX_PATTERNS, ...custom];
 }
 
-export function shouldIgnoreVersion(updateConfig: UpdateConfig | undefined, versionStr: string, rawVersionStr?: string): boolean {
+export function shouldIgnoreVersion(
+  updateConfig: UpdateConfig | undefined,
+  versionStr: string,
+  rawVersionStr?: string,
+): boolean {
   const patterns = resolveIgnorePatterns(updateConfig);
   const candidates = [versionStr, rawVersionStr].filter((v): v is string => Boolean(v));
 

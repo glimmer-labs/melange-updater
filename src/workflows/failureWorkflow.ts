@@ -7,7 +7,7 @@ export async function reportPackageFailure(
   inputs: RuntimeInputs,
   pkgName: string,
   phase: string,
-  safeMessage: string
+  safeMessage: string,
 ): Promise<void> {
   const issueKey = `${pkgName}|${phase}`;
   if (ctx.issueTracker.has(issueKey)) {

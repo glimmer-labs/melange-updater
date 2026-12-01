@@ -7,45 +7,65 @@ branding:
 
 inputs:
   repository:
-    description: 'GitHub repository to use org/repo.'
+    description: 'GitHub repository to use as owner/repo.'
     required: true
     default: ''
   token:
-    description: 'GitHub token.'
-    required: true
+    description: 'GitHub token. Required except for dry-run or preview.'
+    required: false
     default: ''
   release_monitor_token:
     description: 'Release Monitor token (optional).'
     required: false
     default: ''
   git_author_name:
-    description: 'Author name to commit.'
-    required: true
-    default: ''
+    description: 'Commit author name.'
+    required: false
+    default: 'melange-updater'
   git_author_email:
-    description: 'Author email to commit.'
-    required: true
-    default: ''
+    description: 'Commit author email.'
+    required: false
+    default: 'noreply@example.com'
   github_labels:
-    description: 'Comma-separated labels to add to created PR.'
+    description: 'Comma-separated labels to add to created PRs.'
     required: false
     default: ''
   github_reviewer:
-    description: 'GitHub username to request as a reviewer for created PRs.'
+    description: 'GitHub username to request as a reviewer for created or updated PRs.'
     required: false
     default: ''
   repo_path:
-    description: 'Path to the checked-out repository (defaults to workspace).'
+    description: 'Path to the checked-out repository (defaults to GITHUB_WORKSPACE).'
     required: false
-    default: '.'
+    default: ''
   preview:
     description: 'Apply changes locally only (no branch/commit/push/PR).'
     required: false
     default: ''
   dry_run:
-    description: 'Report planned updates only (no file changes).'
+    description: 'Report planned updates only (no file changes or Melange download).'
     required: false
     default: ''
+  melange_version:
+    description: 'Melange release tag, or latest.'
+    required: false
+    default: 'latest'
+  melange_cache:
+    description: 'Cache the verified Melange binary between runs.'
+    required: false
+    default: 'true'
+
+outputs:
+  status:
+    description: 'success, partial-failure, or failed.'
+  updates:
+    description: 'JSON object of discovered package updates.'
+  pull_requests:
+    description: 'JSON array of reconciled pull requests with statuses.'
+  manual_updates:
+    description: 'JSON array of manual updates that were not applied.'
+  failed_packages:
+    description: 'JSON array of package names that failed.'
 
 runs:
   using: 'node24'

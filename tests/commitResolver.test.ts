@@ -1,31 +1,32 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const execSyncMock = vi.fn((cmd: string) => {
-  if (cmd.includes('refs/tags')) return 'deadbeef\trefs/tags/v1\n';
-  if (cmd.includes('refs/heads')) return 'cafebabe\trefs/heads/main\n';
-  return '';
-});
-
-vi.mock('child_process', () => ({ execSync: execSyncMock }));
+const { getCommandOutput } = vi.hoisted(() => ({ getCommandOutput: vi.fn() }));
+vi.mock('../src/core/process', () => ({ getCommandOutput }));
 vi.mock('@actions/core', () => ({ warning: vi.fn() }));
+
+import { resolveExpectedCommit } from '../src/providers/commitResolver';
+
+function githubApi(overrides: Record<string, unknown> = {}) {
+  return {
+    rest: {
+      repos: {
+        getCommit: vi.fn(),
+        getReleaseByTag: vi.fn(),
+        ...overrides,
+      },
+    },
+  } as any;
+}
 
 describe('commitResolver', () => {
   beforeEach(() => {
-    execSyncMock.mockClear();
+    getCommandOutput.mockReset();
+    getCommandOutput.mockReturnValue('');
   });
 
-  it('resolves commit for github source via octokit', async () => {
-    const { resolveExpectedCommit } = await import('../src/providers/commitResolver');
-    const octo = {
-      rest: {
-        git: {
-          getRef: vi.fn().mockResolvedValue({ data: { object: { sha: 'tagsha' } } }),
-        },
-        repos: {
-          getReleaseByTag: vi.fn(),
-        },
-      },
-    } as any;
+  it('resolves a GitHub tag through repos.getCommit', async () => {
+    const getCommit = vi.fn().mockResolvedValue({ data: { sha: 'tagsha' } });
+    const octo = githubApi({ getCommit });
 
     const sha = await resolveExpectedCommit({
       source: 'github',
@@ -37,121 +38,89 @@ describe('commitResolver', () => {
     });
 
     expect(sha).toBe('tagsha');
+    expect(getCommit).toHaveBeenCalledWith({
+      owner: 'owner',
+      repo: 'repo',
+      ref: 'v1',
+    });
   });
 
-  it('resolves commit for git source using ls-remote tag', async () => {
-    const { resolveExpectedCommit } = await import('../src/providers/commitResolver');
-    const octo = { rest: { git: { getRef: vi.fn() } } } as any;
+  it('prefers the peeled commit for an annotated lightweight-looking ref', async () => {
+    getCommandOutput.mockReturnValue(
+      '1111111111111111111111111111111111111111\trefs/tags/v1\n' +
+        '2222222222222222222222222222222222222222\trefs/tags/v1^{}\n',
+    );
 
     const sha = await resolveExpectedCommit({
       source: 'git',
       tag: 'v1',
-      repoUrl: 'git@github.com:owner/repo.git',
+      repoUrl: 'owner/repo',
       packageName: 'pkg',
-      octo,
+      octo: githubApi(),
     });
 
-    expect(execSyncMock).toHaveBeenCalled();
-    expect(sha).toBe('deadbeef');
+    expect(sha).toBe('2222222222222222222222222222222222222222');
+    expect(getCommandOutput).toHaveBeenCalledWith(
+      'git',
+      expect.arrayContaining(['refs/tags/v1', 'refs/tags/v1^{}']),
+      expect.any(Object),
+    );
   });
 
-  it('resolves branch head for release-monitor source', async () => {
-    const { resolveExpectedCommit } = await import('../src/providers/commitResolver');
-    const octo = { rest: { git: { getRef: vi.fn() } } } as any;
+  it('supports lightweight tags that have no peeled ref', async () => {
+    getCommandOutput.mockReturnValue('3333333333333333333333333333333333333333\trefs/tags/v2\n');
+    const sha = await resolveExpectedCommit({
+      source: 'git',
+      tag: 'v2',
+      repoUrl: 'https://example.com/repo.git',
+      packageName: 'pkg',
+      octo: githubApi(),
+    });
+    expect(sha).toBe('3333333333333333333333333333333333333333');
+  });
 
+  it('resolves a branch head for release-monitor source', async () => {
+    getCommandOutput.mockReturnValue('cafebabe\trefs/heads/main\n');
     const sha = await resolveExpectedCommit({
       source: 'release-monitor',
       branch: 'main',
       repoUrl: 'https://example.com/repo.git',
       packageName: 'pkg',
-      octo,
+      octo: githubApi(),
     });
-
-    expect(execSyncMock).toHaveBeenCalled();
     expect(sha).toBe('cafebabe');
   });
 
-  it('prefers candidate tag when resolving GitHub tag commit', async () => {
-    const { resolveExpectedCommit } = await import('../src/providers/commitResolver');
-    const getRef = vi.fn(({ ref }: { ref: string }) => {
-      if (ref === 'tags/v1') return Promise.resolve({ data: { object: { sha: 'v1sha' } } });
-      if (ref === 'tags/release/v1') return Promise.resolve({ data: { object: { sha: 'releaseSha' } } });
-      return Promise.reject(new Error('not found'));
+  it('tries the raw discovered tag first and transformed fallback second', async () => {
+    const getCommit = vi.fn(({ ref }: { ref: string }) => {
+      if (ref === 'release/v1') return Promise.resolve({ data: { sha: 'raw-sha' } });
+      return Promise.resolve({ data: { sha: 'transformed-sha' } });
     });
-
-    const octo = {
-      rest: {
-        git: { getRef },
-        repos: { getReleaseByTag: vi.fn() },
-      },
-    } as any;
 
     const sha = await resolveExpectedCommit({
       source: 'github',
-      tag: 'release/v1',
-      tagCandidates: ['v1'],
+      tag: 'v1',
+      tagCandidates: ['release/v1', 'v1'],
       owner: 'owner',
       repo: 'repo',
       packageName: 'pkg',
-      octo,
+      octo: githubApi({ getCommit }),
     });
 
-    expect(sha).toBe('v1sha');
-    expect(getRef).toHaveBeenCalledTimes(1);
-    expect(getRef).toHaveBeenNthCalledWith(1, { owner: 'owner', repo: 'repo', ref: 'tags/v1' });
-  });
-
-  it('falls back to raw tag when stripped candidate misses', async () => {
-    const { resolveExpectedCommit } = await import('../src/providers/commitResolver');
-    const getRef = vi.fn(({ ref }: { ref: string }) => {
-      if (ref === 'tags/1.2.3') return Promise.reject(new Error('not found'));
-      if (ref === 'tags/v1.2.3') return Promise.resolve({ data: { object: { sha: 'vsha' } } });
-      return Promise.reject(new Error('unexpected ref'));
-    });
-
-    const octo = {
-      rest: {
-        git: { getRef },
-        repos: { getReleaseByTag: vi.fn() },
-      },
-    } as any;
-
-    const sha = await resolveExpectedCommit({
-      source: 'github',
-      tag: 'v1.2.3',
-      tagCandidates: ['1.2.3'],
+    expect(sha).toBe('raw-sha');
+    expect(getCommit).toHaveBeenNthCalledWith(1, {
       owner: 'owner',
       repo: 'repo',
-      packageName: 'pkg',
-      octo,
+      ref: 'release/v1',
     });
-
-    expect(sha).toBe('vsha');
-    expect(getRef).toHaveBeenCalledTimes(2);
-    expect(getRef).toHaveBeenNthCalledWith(1, { owner: 'owner', repo: 'repo', ref: 'tags/1.2.3' });
-    expect(getRef).toHaveBeenNthCalledWith(2, { owner: 'owner', repo: 'repo', ref: 'tags/v1.2.3' });
   });
 
-  it('falls back to release target_commitish when tag ref is missing', async () => {
-    execSyncMock.mockImplementationOnce(() => '') // ls-remote fallback unused here
-      .mockImplementation(() => '');
-
-    const { resolveExpectedCommit } = await import('../src/providers/commitResolver');
-    const octo = {
-      rest: {
-        git: {
-          getRef: vi
-            .fn()
-            // first call: tags/<tag> fails
-            .mockRejectedValueOnce(new Error('not found'))
-            // second call: heads/target_commitish
-            .mockResolvedValueOnce({ data: { object: { sha: 'from-head' } } }),
-        },
-        repos: {
-          getReleaseByTag: vi.fn().mockResolvedValue({ data: { target_commitish: 'main' } }),
-        },
-      },
-    } as any;
+  it('returns a SHA-valued target_commitish before resolving a branch', async () => {
+    const commit = 'a'.repeat(40);
+    const getCommit = vi.fn().mockRejectedValue(new Error('tag missing'));
+    const getReleaseByTag = vi.fn().mockResolvedValue({
+      data: { target_commitish: commit },
+    });
 
     const sha = await resolveExpectedCommit({
       source: 'github',
@@ -159,10 +128,36 @@ describe('commitResolver', () => {
       owner: 'owner',
       repo: 'repo',
       packageName: 'pkg',
-      octo,
+      octo: githubApi({ getCommit, getReleaseByTag }),
     });
 
-    expect(sha).toBe('from-head');
-    expect(octo.rest.repos.getReleaseByTag).toHaveBeenCalled();
+    expect(sha).toBe(commit);
+    expect(getReleaseByTag).toHaveBeenCalled();
+  });
+
+  it('resolves branch-like target_commitish through repos.getCommit', async () => {
+    const getCommit = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('tag missing'))
+      .mockResolvedValueOnce({ data: { sha: 'from-main' } });
+    const getReleaseByTag = vi.fn().mockResolvedValue({
+      data: { target_commitish: 'main' },
+    });
+
+    const sha = await resolveExpectedCommit({
+      source: 'github',
+      tag: 'v1',
+      owner: 'owner',
+      repo: 'repo',
+      packageName: 'pkg',
+      octo: githubApi({ getCommit, getReleaseByTag }),
+    });
+
+    expect(sha).toBe('from-main');
+    expect(getCommit).toHaveBeenLastCalledWith({
+      owner: 'owner',
+      repo: 'repo',
+      ref: 'main',
+    });
   });
 });

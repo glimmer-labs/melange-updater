@@ -5,6 +5,7 @@ export interface PipelineStep {
   with?: {
     repository?: string;
     branch?: string;
+    'expected-commit'?: string;
   };
 }
 

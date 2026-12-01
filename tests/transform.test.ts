@@ -21,7 +21,7 @@ describe('transform', () => {
   });
 
   it('honors ignore patterns', () => {
-    const cfg: UpdateConfig = { ignore_regex_patterns: ['^0\.0\.'] };
+    const cfg: UpdateConfig = { ignore_regex_patterns: ['^0\\.0\\.'] };
     const ignored = shouldIgnoreVersion(cfg, '0.0.9');
     const accepted = shouldIgnoreVersion(cfg, '1.0.0');
     expect(ignored).toBe(true);
@@ -45,5 +45,22 @@ describe('transform', () => {
     const cfg: UpdateConfig = { ignore_regex_patterns: ['*-alpha'] };
     expect(shouldIgnoreVersion(cfg, '2.0.1-alpha')).toBe(true);
     expect(shouldIgnoreVersion(cfg, '2.0.1')).toBe(false);
+  });
+
+  it('does not match pre-release markers inside ordinary words', () => {
+    expect(shouldIgnoreVersion({}, 'source-1.2.3')).toBe(false);
+    expect(shouldIgnoreVersion({}, 'precompiled-1.2.3')).toBe(false);
+    expect(shouldIgnoreVersion({}, '1.2.3-rc.1')).toBe(true);
+    expect(shouldIgnoreVersion({}, '1.2.3RC1')).toBe(true);
+  });
+
+  it('does not collapse four-part versions through semver coercion', () => {
+    expect(applyTransforms({}, '1.2.3.4')).toBe('1.2.3.4');
+  });
+
+  it('rejects malformed version_transform regexes', () => {
+    expect(() => applyTransforms({ version_transform: [{ match: '[', replace: '' }] }, '1.2.3')).toThrow(
+      'Invalid version_transform regex',
+    );
   });
 });

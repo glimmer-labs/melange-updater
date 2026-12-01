@@ -2,51 +2,109 @@
 
 import minimist from 'minimist';
 import * as core from '@actions/core';
-import { failAndExit, writeSummary } from './core/actionUtils';
+import { markFailed, failAndExit, writeSummary } from './core/actionUtils';
 import { collectRuntimeInputs, validateRuntimeInputs } from './core/inputs';
 import { createWorkflowContext } from './workflows/contextWorkflow';
 import { discoverUpdates } from './workflows/discoveryWorkflow';
 import { handleNonPrModes } from './workflows/modeWorkflow';
-import { runPrWorkflow } from './workflows/prWorkflow';
-import { UpdateEntry } from './types';
+import { preflightLocalRepository, runPrWorkflow } from './workflows/prWorkflow';
+import { UpdateEntry, UpdateMap } from './types';
 import { createLogger } from './core/logger';
 
 const logger = createLogger('index');
+
+function setOutput(name: string, value: unknown): void {
+  try {
+    core.setOutput(name, typeof value === 'string' ? value : JSON.stringify(value));
+  } catch (_) {
+    // Ignore when running as a direct CLI.
+  }
+}
+
+function writeOutputs(options: {
+  status: string;
+  updates: UpdateMap;
+  pullRequests: Array<{ name: string; url: string; status: string }>;
+  manualUpdates: Array<[string, UpdateEntry]>;
+  failedPackages: string[];
+}): void {
+  setOutput('status', options.status);
+  setOutput('updates', options.updates);
+  setOutput('pull_requests', options.pullRequests);
+  setOutput('manual_updates', options.manualUpdates);
+  setOutput('failed_packages', options.failedPackages);
+}
 
 async function main(): Promise<void> {
   const argv = minimist(process.argv.slice(2));
   const inputs = collectRuntimeInputs(argv);
 
   const validationError = validateRuntimeInputs(inputs);
-  if (validationError) {
-    failAndExit(validationError);
-  }
+  if (validationError) failAndExit(validationError);
 
   const workflowContext = createWorkflowContext(inputs);
 
+  // Fail before discovery side effects such as issue creation.
+  if (!inputs.dryRun) {
+    preflightLocalRepository(workflowContext, inputs.preview ? undefined : inputs.targetRepo);
+  }
+
   const discovery = await discoverUpdates(workflowContext, inputs);
-  const modeHandled = await handleNonPrModes(
+  const modeResult = await handleNonPrModes(
     workflowContext,
     inputs,
     discovery.packages,
     discovery.updates,
-    discovery.packageErrors
+    discovery.packageErrors,
   );
-  if (modeHandled) {
-    const updateEntries = Object.entries(discovery.updates);
-    const manualUpdates = updateEntries.filter(([, u]) => u.manual) as Array<[string, UpdateEntry]>;
-    const mode = updateEntries.length === 0 ? 'no-updates' : inputs.dryRun ? 'dry-run' : 'preview';
-    await writeSummary({ mode, updates: discovery.updates, manualUpdates, packageErrors: discovery.packageErrors });
+
+  const updateEntries = Object.entries(discovery.updates);
+  const manualUpdates = updateEntries.filter(([, update]) => update.manual) as Array<[string, UpdateEntry]>;
+
+  if (modeResult.handled) {
+    const status = modeResult.packageErrors.length > 0 ? 'failed' : 'success';
+    await writeSummary({
+      mode: modeResult.mode,
+      status,
+      updates: discovery.updates,
+      manualUpdates,
+      packageErrors: modeResult.packageErrors,
+    });
+    writeOutputs({
+      status,
+      updates: discovery.updates,
+      pullRequests: [],
+      manualUpdates,
+      failedPackages: [],
+    });
+    if (status === 'failed') {
+      markFailed(`${modeResult.packageErrors.length} package error(s) occurred.`);
+    }
     return;
   }
 
-  const updateEntries = Object.entries(discovery.updates);
-  const manualUpdates = updateEntries.filter(([, u]) => u.manual) as Array<[string, UpdateEntry]>;
-  const nonManualUpdates = updateEntries.filter(([, u]) => !u.manual) as Array<[string, UpdateEntry]>;
+  const nonManualUpdates = updateEntries.filter(([, update]) => !update.manual) as Array<[string, UpdateEntry]>;
 
   if (nonManualUpdates.length === 0) {
     logger.info('Only manual updates detected; nothing to auto-apply.');
-    await writeSummary({ mode: 'manual-only', updates: discovery.updates, manualUpdates, packageErrors: discovery.packageErrors });
+    const status = discovery.packageErrors.length > 0 ? 'failed' : 'success';
+    await writeSummary({
+      mode: 'manual-only',
+      status,
+      updates: discovery.updates,
+      manualUpdates,
+      packageErrors: discovery.packageErrors,
+    });
+    writeOutputs({
+      status,
+      updates: discovery.updates,
+      pullRequests: [],
+      manualUpdates,
+      failedPackages: [],
+    });
+    if (status === 'failed') {
+      markFailed(`${discovery.packageErrors.length} package error(s) occurred.`);
+    }
     return;
   }
 
@@ -56,35 +114,46 @@ async function main(): Promise<void> {
   if (manualUpdates.length > 0) {
     logger.info(
       'Manual updates were detected and not auto-applied:',
-      manualUpdates.map(([n, update]) => `${n} (${update.from} -> ${update.to})`).join(', ')
+      manualUpdates.map(([name, update]) => `${name} (${update.from} -> ${update.to})`).join(', '),
     );
   }
 
-  logger.info(`PRs created: ${prResult.createdPRs.length}`);
-  prResult.createdPRs.forEach((p: { name: string; url: string }) => logger.info(`- ${p.name}: ${p.url}`));
+  logger.info(`Pull requests reconciled: ${prResult.pullRequests.length}`);
+  prResult.pullRequests.forEach((pull) => logger.info(`- ${pull.name} (${pull.status}): ${pull.url}`));
 
   if (prResult.failedPackages.length) {
-    logger.warn(`Packages that failed to push/PR: ${prResult.failedPackages.join(', ')}`);
+    logger.warn(`Packages that failed: ${prResult.failedPackages.join(', ')}`);
   }
 
-  logger.info('Done.');
+  const status = allErrors.length === 0 ? 'success' : prResult.pullRequests.length > 0 ? 'partial-failure' : 'failed';
 
   await writeSummary({
     mode: 'pr',
+    status,
     updates: discovery.updates,
-    createdPRs: prResult.createdPRs,
+    pullRequests: prResult.pullRequests,
     manualUpdates,
     failedPackages: prResult.failedPackages,
     packageErrors: allErrors,
   });
+  writeOutputs({
+    status,
+    updates: discovery.updates,
+    pullRequests: prResult.pullRequests,
+    manualUpdates,
+    failedPackages: prResult.failedPackages,
+  });
+
+  logger.info('Done.');
+  if (status !== 'success') {
+    markFailed(
+      `Melange updater completed with ${allErrors.length} error(s) and ${prResult.failedPackages.length} failed package(s).`,
+    );
+  }
 }
 
-main().catch((err) => {
-  logger.error(err);
-  try {
-    core.setFailed((err as Error).message || String(err));
-  } catch (_) {
-    // Ignore when core is unavailable in CLI mode.
-  }
-  process.exit(1);
+main().catch((error) => {
+  logger.error(error);
+  markFailed((error as Error).message || String(error));
+  process.exitCode = 1;
 });

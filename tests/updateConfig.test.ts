@@ -7,10 +7,7 @@ describe('updateConfig.normalizeKeys', () => {
       'a-b': {
         'c-d': 1,
       },
-      list: [
-        { 'e-f': 2 },
-        'unchanged',
-      ],
+      list: [{ 'e-f': 2 }, 'unchanged'],
     } as const;
 
     const normalized = normalizeKeys(input) as any;
