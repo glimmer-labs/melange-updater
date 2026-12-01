@@ -13,6 +13,7 @@ export interface RuntimeInputs {
   githubReviewer: string;
   melangeVersion: string;
   melangeCache: boolean;
+  providerCache: boolean;
 }
 
 export function parseBooleanFlag(value: unknown): boolean {
@@ -119,6 +120,13 @@ export function collectRuntimeInputs(
     true,
   );
 
+  const providerCache = optionalBoolean(
+    firstValue(argv, ['provider-cache', 'provider_cache']) ??
+      getInputValue('provider_cache', env) ??
+      getInputValue('provider-cache', env),
+    true,
+  );
+
   return {
     targetRepo,
     token,
@@ -132,6 +140,7 @@ export function collectRuntimeInputs(
     githubReviewer,
     melangeVersion,
     melangeCache,
+    providerCache,
   };
 }
 

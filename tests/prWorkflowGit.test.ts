@@ -84,6 +84,7 @@ function inputs(): RuntimeInputs {
     githubReviewer: '',
     melangeVersion: 'latest',
     melangeCache: true,
+    providerCache: true,
   };
 }
 
@@ -137,6 +138,7 @@ function context(repo: string, binary: string, pulls: any[]): WorkflowContext {
     issueTracker: new Set(),
     logger,
     melangeInstaller: { getBinary } as any,
+    providerServices: {} as any,
   };
 }
 

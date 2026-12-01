@@ -15,6 +15,7 @@ function baseInputs(overrides: Record<string, unknown> = {}) {
     githubReviewer: '',
     melangeVersion: 'latest',
     melangeCache: true,
+    providerCache: true,
     ...overrides,
   };
 }
@@ -39,6 +40,7 @@ describe('inputs', () => {
         'github-reviewer': 'reviewer-user',
         'melange-version': 'v0.66.0',
         'melange-cache': false,
+        'provider-cache': false,
       },
       {
         GITHUB_WORKSPACE: '/workspace',
@@ -55,12 +57,14 @@ describe('inputs', () => {
     expect(inputs.githubReviewer).toBe('reviewer-user');
     expect(inputs.melangeVersion).toBe('v0.66.0');
     expect(inputs.melangeCache).toBe(false);
+    expect(inputs.providerCache).toBe(false);
     expect(inputs.releaseMonitorToken).toBe('env-release-token');
   });
 
-  it('enables binary caching by default', () => {
+  it('enables binary and provider caching by default', () => {
     const inputs = collectRuntimeInputs({ repository: 'owner/repo', token: 'x' }, {} as NodeJS.ProcessEnv);
     expect(inputs.melangeCache).toBe(true);
+    expect(inputs.providerCache).toBe(true);
   });
 
   it('validates required repo/token combinations and mode conflicts', () => {

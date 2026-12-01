@@ -79,16 +79,18 @@ describe('versionDiscovery', () => {
     const { discoverPackageUpdate } = await import('../src/discovery/versionDiscovery');
     getGitTags.mockReturnValue(['2.0.0']);
     resolveExpectedCommit.mockResolvedValue(SHA);
+    const services = { marker: 'shared' } as any;
 
     const update = await discoverPackageUpdate({
       name: 'pkg',
       pkg: packageDoc() as any,
       octo: {} as any,
       releaseMonitorToken: '',
+      services,
     });
 
     expect(update?.commit).toBe(SHA);
-    expect(resolveExpectedCommit).toHaveBeenCalledOnce();
+    expect(resolveExpectedCommit).toHaveBeenCalledWith(expect.objectContaining({ services }));
   });
 
   it('skips an ignored newest candidate and selects the next eligible version', async () => {

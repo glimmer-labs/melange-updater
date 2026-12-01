@@ -3,6 +3,7 @@ import { Logger } from '../core/logger';
 import { PackageInfo } from '../types';
 import { UpdateMap } from '../types';
 import { MelangeInstaller } from '../integrations/melangeInstaller';
+import type { ProviderServices } from '../providers/githubConditionalClient';
 
 export interface WorkflowContext {
   absRepoPath: string;
@@ -10,6 +11,7 @@ export interface WorkflowContext {
   issueTracker: Set<string>;
   logger: Logger;
   melangeInstaller: MelangeInstaller;
+  providerServices: ProviderServices;
 }
 
 export type PackageMap = Record<string, PackageInfo>;

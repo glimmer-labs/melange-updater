@@ -54,6 +54,10 @@ inputs:
     description: 'Cache the verified Melange binary between runs.'
     required: false
     default: 'true'
+  provider_cache:
+    description: 'Persist public GitHub release/tag responses and revalidate them with ETags.'
+    required: false
+    default: 'true'
 
 outputs:
   status:
@@ -66,6 +70,8 @@ outputs:
     description: 'JSON array of manual updates that were not applied.'
   failed_packages:
     description: 'JSON array of package names that failed.'
+  provider_cache_metrics:
+    description: 'JSON object with provider memoization and conditional-cache counters.'
 
 runs:
   using: 'node24'

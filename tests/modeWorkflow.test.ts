@@ -41,6 +41,7 @@ function inputs(overrides: Partial<RuntimeInputs>): RuntimeInputs {
     githubReviewer: '',
     melangeVersion: 'latest',
     melangeCache: true,
+    providerCache: true,
     ...overrides,
   };
 }
@@ -52,6 +53,7 @@ function context(): WorkflowContext {
     issueTracker: new Set(),
     logger,
     melangeInstaller: { getBinary: vi.fn() } as any,
+    providerServices: {} as any,
   };
 }
 

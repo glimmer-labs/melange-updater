@@ -34,6 +34,7 @@ export async function discoverUpdates(ctx: WorkflowContext, inputs: RuntimeInput
         octo: ctx.octo,
         releaseMonitorToken: inputs.releaseMonitorToken,
         logger: pkgLogger,
+        services: ctx.providerServices,
       });
 
       if (update) {

@@ -2,6 +2,7 @@ import { Octokit } from '@octokit/rest';
 import { resolveExpectedCommit } from '../providers/commitResolver';
 import { getGitTags } from '../providers/gitTags';
 import { getGithubReleaseVersions } from '../providers/githubReleases';
+import type { ProviderServices } from '../providers/githubConditionalClient';
 import { getGitBranchFromPipeline, getGitRepoFromPipeline } from './pipeline';
 import { getReleaseVersions } from '../providers/releaseMonitor';
 import { applyTransforms, shouldIgnoreVersion } from './transform';
@@ -16,6 +17,7 @@ interface DiscoverPackageUpdateArgs {
   octo: Octokit;
   releaseMonitorToken: string;
   logger?: Logger;
+  services?: ProviderServices;
 }
 
 interface VersionCandidate {
@@ -72,6 +74,7 @@ export async function discoverPackageUpdate({
   octo,
   releaseMonitorToken,
   logger,
+  services,
 }: DiscoverPackageUpdateArgs): Promise<UpdateEntry | null> {
   const log = logger || createLogger(`discover:${name}`);
   const updateCfg = normalizeKeys(pkg.doc.update || {}) as UpdateConfig;
@@ -119,11 +122,17 @@ export async function discoverPackageUpdate({
       throw new Error(`Invalid update.github.identifier "${updateCfg.github.identifier}".`);
     }
     log.info(`querying GitHub releases ${owner}/${repo}`);
-    const versions = await getGithubReleaseVersions(owner, repo, octo, {
-      useTag: !!updateCfg.github.use_tag,
-      tag_filter_prefix: updateCfg.github.tag_filter_prefix,
-      tag_filter_contains: updateCfg.github.tag_filter_contains || updateCfg.github.tag_filter,
-    });
+    const versions = await getGithubReleaseVersions(
+      owner,
+      repo,
+      octo,
+      {
+        useTag: !!updateCfg.github.use_tag,
+        tag_filter_prefix: updateCfg.github.tag_filter_prefix,
+        tag_filter_contains: updateCfg.github.tag_filter_contains || updateCfg.github.tag_filter,
+      },
+      services,
+    );
     selected = selectCandidate(
       versions.map((rawVersion) => ({
         rawVersion,
@@ -189,6 +198,7 @@ export async function discoverPackageUpdate({
       owner: candidate.owner,
       repo: candidate.repo,
       octo,
+      services,
       packageName: name,
     });
 

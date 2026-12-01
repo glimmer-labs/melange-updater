@@ -46,4 +46,23 @@ describe('GitHub releases provider', () => {
 
     await expect(getGithubReleaseVersions('owner', 'repo', octo)).resolves.toEqual(['v7.0.0']);
   });
+
+  it('uses shared raw releases and applies filters locally', async () => {
+    const getRawReleases = vi.fn().mockResolvedValue([
+      { draft: true, prerelease: false, tag_name: 'v9.0.0' },
+      { draft: false, prerelease: true, tag_name: 'v8.0.0' },
+      { draft: false, prerelease: false, tag_name: 'php-8.3.36' },
+      { draft: false, prerelease: false, tag_name: 'yaf-2.1.0' },
+    ]);
+    const services = {
+      memoizer: {},
+      github: { getRawReleases },
+      getMetrics: vi.fn(),
+    } as any;
+
+    await expect(
+      getGithubReleaseVersions('php', 'php-src', undefined, { tag_filter_prefix: 'php-8.3' }, services),
+    ).resolves.toEqual(['php-8.3.36']);
+    expect(getRawReleases).toHaveBeenCalledWith('php', 'php-src');
+  });
 });

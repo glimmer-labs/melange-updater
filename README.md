@@ -78,20 +78,21 @@ PRs created with the repository `GITHUB_TOKEN` generally do not trigger subseque
 Inputs
 ------
 
-| Input                   | Required       | Default               | Description                                           |
-| ----------------------- | -------------- | --------------------- | ----------------------------------------------------- |
-| `repository`            | yes            | —                     | Target repository as `owner/repo`.                    |
-| `token`                 | for write mode | —                     | GitHub token. Optional for dry-run/preview.           |
-| `release_monitor_token` | no             | —                     | Release Monitor API token.                            |
-| `git_author_name`       | no             | `melange-updater`     | Commit author name.                                   |
-| `git_author_email`      | no             | `noreply@example.com` | Commit author email.                                  |
-| `github_labels`         | no             | —                     | Comma-separated labels for created/updated PRs.       |
-| `github_reviewer`       | no             | —                     | Login to request as reviewer.                         |
-| `repo_path`             | no             | `GITHUB_WORKSPACE`    | Checked-out target repository root.                   |
-| `preview`               | no             | `false`               | Apply updates locally without branch/commit/push/PR.  |
-| `dry_run`               | no             | `false`               | Report candidates without writes or Melange download. |
-| `melange_version`       | no             | `latest`              | `latest` or an exact tag such as `v0.66.0`.           |
-| `melange_cache`         | no             | `true`                | Cache the verified binary between runs.               |
+| Input                   | Required       | Default               | Description                                              |
+| ----------------------- | -------------- | --------------------- | -------------------------------------------------------- |
+| `repository`            | yes            | —                     | Target repository as `owner/repo`.                       |
+| `token`                 | for write mode | —                     | GitHub token. Optional for dry-run/preview.              |
+| `release_monitor_token` | no             | —                     | Release Monitor API token.                               |
+| `git_author_name`       | no             | `melange-updater`     | Commit author name.                                      |
+| `git_author_email`      | no             | `noreply@example.com` | Commit author email.                                     |
+| `github_labels`         | no             | —                     | Comma-separated labels for created/updated PRs.          |
+| `github_reviewer`       | no             | —                     | Login to request as reviewer.                            |
+| `repo_path`             | no             | `GITHUB_WORKSPACE`    | Checked-out target repository root.                      |
+| `preview`               | no             | `false`               | Apply updates locally without branch/commit/push/PR.     |
+| `dry_run`               | no             | `false`               | Report candidates without writes or Melange download.    |
+| `melange_version`       | no             | `latest`              | `latest` or an exact tag such as `v0.66.0`.              |
+| `melange_cache`         | no             | `true`                | Cache the verified binary between runs.                  |
+| `provider_cache`        | no             | `true`                | Cache public GitHub responses and revalidate with ETags. |
 
 `dry_run` and `preview` cannot be enabled together.
 
@@ -110,16 +111,33 @@ Melange installation and cache
 
 The action supports Linux x64 (`amd64`) and arm64. Other platforms fail before downloading.
 
+Provider response cache
+-----------------------
+
+GitHub releases and tags are fetched once per run even when several packages query the same upstream repository. Raw candidates are shared across package-specific filters and transforms.
+
+When `provider_cache` is enabled:
+
+- Public upstream release/tag responses and their ETags are stored in the Actions cache.
+- Every required page is revalidated with `If-None-Match`; unchanged pages return 304 and reuse cached data.
+- A changed page, new page, or removed trailing page produces a new immutable cache snapshot.
+- Private or internal upstream repositories bypass persistent caching and use live, per-run responses only.
+- Revalidation failures fail the package rather than silently using stale data.
+- Credentials and authorization headers are never stored in provider snapshots.
+
+The first run performs the normal paginated requests plus one repository visibility check. Later unchanged runs perform conditional requests that do not consume GitHub's primary rate limit when they return 304.
+
 Outputs
 -------
 
-| Output            | Description                                         |
-| ----------------- | --------------------------------------------------- |
-| `status`          | `success`, `partial-failure`, or `failed`.          |
-| `updates`         | JSON object of discovered package updates.          |
-| `pull_requests`   | JSON array of `{ name, url, status }`.              |
-| `manual_updates`  | JSON array of manual updates that were not applied. |
-| `failed_packages` | JSON array of failed package names.                 |
+| Output                   | Description                                         |
+| ------------------------ | --------------------------------------------------- |
+| `status`                 | `success`, `partial-failure`, or `failed`.          |
+| `updates`                | JSON object of discovered package updates.          |
+| `pull_requests`          | JSON array of `{ name, url, status }`.              |
+| `manual_updates`         | JSON array of manual updates that were not applied. |
+| `failed_packages`        | JSON array of failed package names.                 |
+| `provider_cache_metrics` | JSON provider cache and memoization counters.       |
 
 Dry-run
 -------
@@ -179,4 +197,5 @@ Security
 - GitHub credentials are provided through a private Git askpass helper, never a remote URL or process argument.
 - Tokens are masked in command logs, errors, summaries, and issues.
 - Do not run write-enabled updates on untrusted PR checkouts under `pull_request_target`.
+- Persistent provider snapshots contain public upstream metadata only. Private repository responses bypass the persistent cache.
 - See [SECURITY.md](SECURITY.md) for vulnerability reporting.

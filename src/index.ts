@@ -10,6 +10,7 @@ import { handleNonPrModes } from './workflows/modeWorkflow';
 import { preflightLocalRepository, runPrWorkflow } from './workflows/prWorkflow';
 import { UpdateEntry, UpdateMap } from './types';
 import { createLogger } from './core/logger';
+import type { ProviderCacheMetrics } from './providers/providerTypes';
 
 const logger = createLogger('index');
 
@@ -27,12 +28,14 @@ function writeOutputs(options: {
   pullRequests: Array<{ name: string; url: string; status: string }>;
   manualUpdates: Array<[string, UpdateEntry]>;
   failedPackages: string[];
+  providerMetrics: ProviderCacheMetrics;
 }): void {
   setOutput('status', options.status);
   setOutput('updates', options.updates);
   setOutput('pull_requests', options.pullRequests);
   setOutput('manual_updates', options.manualUpdates);
   setOutput('failed_packages', options.failedPackages);
+  setOutput('provider_cache_metrics', options.providerMetrics);
 }
 
 async function main(): Promise<void> {
@@ -63,12 +66,15 @@ async function main(): Promise<void> {
 
   if (modeResult.handled) {
     const status = modeResult.packageErrors.length > 0 ? 'failed' : 'success';
+    const providerMetrics = workflowContext.providerServices.getMetrics();
+    logger.info('Provider cache metrics:', providerMetrics);
     await writeSummary({
       mode: modeResult.mode,
       status,
       updates: discovery.updates,
       manualUpdates,
       packageErrors: modeResult.packageErrors,
+      providerMetrics,
     });
     writeOutputs({
       status,
@@ -76,6 +82,7 @@ async function main(): Promise<void> {
       pullRequests: [],
       manualUpdates,
       failedPackages: [],
+      providerMetrics,
     });
     if (status === 'failed') {
       markFailed(`${modeResult.packageErrors.length} package error(s) occurred.`);
@@ -88,12 +95,15 @@ async function main(): Promise<void> {
   if (nonManualUpdates.length === 0) {
     logger.info('Only manual updates detected; nothing to auto-apply.');
     const status = discovery.packageErrors.length > 0 ? 'failed' : 'success';
+    const providerMetrics = workflowContext.providerServices.getMetrics();
+    logger.info('Provider cache metrics:', providerMetrics);
     await writeSummary({
       mode: 'manual-only',
       status,
       updates: discovery.updates,
       manualUpdates,
       packageErrors: discovery.packageErrors,
+      providerMetrics,
     });
     writeOutputs({
       status,
@@ -101,6 +111,7 @@ async function main(): Promise<void> {
       pullRequests: [],
       manualUpdates,
       failedPackages: [],
+      providerMetrics,
     });
     if (status === 'failed') {
       markFailed(`${discovery.packageErrors.length} package error(s) occurred.`);
@@ -126,6 +137,8 @@ async function main(): Promise<void> {
   }
 
   const status = allErrors.length === 0 ? 'success' : prResult.pullRequests.length > 0 ? 'partial-failure' : 'failed';
+  const providerMetrics = workflowContext.providerServices.getMetrics();
+  logger.info('Provider cache metrics:', providerMetrics);
 
   await writeSummary({
     mode: 'pr',
@@ -135,6 +148,7 @@ async function main(): Promise<void> {
     manualUpdates,
     failedPackages: prResult.failedPackages,
     packageErrors: allErrors,
+    providerMetrics,
   });
   writeOutputs({
     status,
@@ -142,6 +156,7 @@ async function main(): Promise<void> {
     pullRequests: prResult.pullRequests,
     manualUpdates,
     failedPackages: prResult.failedPackages,
+    providerMetrics,
   });
 
   logger.info('Done.');

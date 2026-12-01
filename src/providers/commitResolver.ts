@@ -1,6 +1,7 @@
 import * as core from '@actions/core';
 import { getCommandOutput } from '../core/process';
 import { normalizeGitRemote } from '../integrations/git';
+import type { ProviderServices } from './githubConditionalClient';
 
 const COMMIT_PATTERN = /^[0-9a-fA-F]{7,64}$/;
 
@@ -69,6 +70,7 @@ export interface ResolveExpectedCommitArgs {
       };
     };
   };
+  services?: ProviderServices;
   packageName: string;
 }
 
@@ -77,9 +79,25 @@ async function resolveGithubCommit(
   repo: string,
   ref: string,
   octo: ResolveExpectedCommitArgs['octo'],
+  services?: ProviderServices,
 ): Promise<string> {
+  if (services) return services.github.getCommit(owner, repo, ref);
   const { data } = await octo.rest.repos.getCommit({ owner, repo, ref });
   return data.sha || '';
+}
+
+async function resolveTagCommitCached(repoUrl: string, tag: string, services?: ProviderServices): Promise<string> {
+  if (!services) return resolveTagCommit(repoUrl, tag);
+  return services.memoizer.getOrCreate(`git-commit|${normalizeGitRemote(repoUrl)}|refs/tags/${tag}`, async () =>
+    resolveTagCommit(repoUrl, tag),
+  );
+}
+
+async function resolveBranchHeadCached(repoUrl: string, branch: string, services?: ProviderServices): Promise<string> {
+  if (!services) return resolveBranchHead(repoUrl, branch);
+  return services.memoizer.getOrCreate(`git-commit|${normalizeGitRemote(repoUrl)}|refs/heads/${branch}`, async () =>
+    resolveBranchHead(repoUrl, branch),
+  );
 }
 
 export async function resolveExpectedCommit({
@@ -91,6 +109,7 @@ export async function resolveExpectedCommit({
   owner,
   repo,
   octo,
+  services,
   packageName,
 }: ResolveExpectedCommitArgs): Promise<string> {
   const tagsToTry = Array.from(
@@ -103,24 +122,21 @@ export async function resolveExpectedCommit({
   if (source === 'github' && tagsToTry.length && owner && repo) {
     for (const tagName of tagsToTry) {
       try {
-        commitSha = await resolveGithubCommit(owner, repo, tagName, octo);
+        commitSha = await resolveGithubCommit(owner, repo, tagName, octo, services);
         if (commitSha) return commitSha;
       } catch (error) {
         lastError = error;
       }
     }
 
-    if (primaryTag && octo.rest.repos.getReleaseByTag) {
+    if (primaryTag) {
       try {
-        const release = await octo.rest.repos.getReleaseByTag({
-          owner,
-          repo,
-          tag: primaryTag,
-        });
-        const target = release.data.target_commitish || '';
+        const target = services
+          ? await services.github.getReleaseTarget(owner, repo, primaryTag)
+          : (await octo.rest.repos.getReleaseByTag?.({ owner, repo, tag: primaryTag }))?.data.target_commitish || '';
         if (COMMIT_PATTERN.test(target)) return target;
         if (target) {
-          commitSha = await resolveGithubCommit(owner, repo, target, octo);
+          commitSha = await resolveGithubCommit(owner, repo, target, octo, services);
           if (commitSha) return commitSha;
         }
       } catch (_) {
@@ -130,7 +146,7 @@ export async function resolveExpectedCommit({
 
     const fallbackRepo = `https://github.com/${owner}/${repo}.git`;
     for (const tagName of tagsToTry) {
-      commitSha = resolveTagCommit(fallbackRepo, tagName);
+      commitSha = await resolveTagCommitCached(fallbackRepo, tagName, services);
       if (commitSha) return commitSha;
     }
 
@@ -140,11 +156,11 @@ export async function resolveExpectedCommit({
     }
   } else if (source === 'git' && repoUrl && tagsToTry.length) {
     for (const tagName of tagsToTry) {
-      commitSha = resolveTagCommit(repoUrl, tagName);
+      commitSha = await resolveTagCommitCached(repoUrl, tagName, services);
       if (commitSha) return commitSha;
     }
   } else if (source === 'release-monitor' && repoUrl && branch) {
-    commitSha = resolveBranchHead(repoUrl, branch);
+    commitSha = await resolveBranchHeadCached(repoUrl, branch, services);
   }
 
   return commitSha;

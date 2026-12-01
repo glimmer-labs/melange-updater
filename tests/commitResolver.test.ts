@@ -24,6 +24,28 @@ describe('commitResolver', () => {
     getCommandOutput.mockReturnValue('');
   });
 
+  it('uses the shared provider service for GitHub commit lookups', async () => {
+    const getCommit = vi.fn().mockResolvedValue('shared-sha');
+    const services = {
+      github: { getCommit },
+      memoizer: {},
+      getMetrics: vi.fn(),
+    } as any;
+
+    const sha = await resolveExpectedCommit({
+      source: 'github',
+      tag: 'v1',
+      owner: 'owner',
+      repo: 'repo',
+      packageName: 'pkg',
+      octo: githubApi(),
+      services,
+    });
+
+    expect(sha).toBe('shared-sha');
+    expect(getCommit).toHaveBeenCalledWith('owner', 'repo', 'v1');
+  });
+
   it('resolves a GitHub tag through repos.getCommit', async () => {
     const getCommit = vi.fn().mockResolvedValue({ data: { sha: 'tagsha' } });
     const octo = githubApi({ getCommit });

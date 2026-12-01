@@ -2,6 +2,7 @@ import * as core from '@actions/core';
 import { getCommandOutput } from './process';
 import { redactSecrets } from './redaction';
 import { UpdateEntry, UpdateMap } from '../types';
+import type { ProviderCacheMetrics } from '../providers/providerTypes';
 
 export { redactSecrets };
 
@@ -46,6 +47,7 @@ interface WriteSummaryInput {
   manualUpdates?: Array<[string, UpdateEntry]>;
   failedPackages?: string[];
   packageErrors?: { name: string; phase: string; message: string }[];
+  providerMetrics?: ProviderCacheMetrics;
 }
 
 const SUMMARY_MARKER = '<!-- melange-updater-summary -->';
@@ -59,6 +61,7 @@ export async function writeSummary({
   manualUpdates = [],
   failedPackages = [],
   packageErrors = [],
+  providerMetrics,
 }: WriteSummaryInput): Promise<void> {
   if (!core || !core.summary || !process.env.GITHUB_STEP_SUMMARY) return;
   if (summaryWritten) return;
@@ -103,6 +106,11 @@ export async function writeSummary({
   if (packageErrors.length > 0) {
     s.addHeading('Errors');
     s.addList(packageErrors.map((e) => `${e.name} (${e.phase}): ${e.message}`));
+  }
+
+  if (providerMetrics && Object.keys(providerMetrics).length > 0) {
+    s.addHeading('Provider cache');
+    s.addList(Object.entries(providerMetrics).map(([name, value]) => `${name}: ${value}`));
   }
 
   await s.write({ overwrite: true });

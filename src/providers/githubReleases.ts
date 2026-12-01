@@ -1,5 +1,6 @@
 import { Octokit } from '@octokit/rest';
 import { pickHighestVersion } from '../discovery/version';
+import type { ProviderServices } from './githubConditionalClient';
 
 export interface GithubReleaseOptions {
   useTag?: boolean;
@@ -42,23 +43,28 @@ export async function getGithubReleaseVersions(
   repo: string,
   octo?: Octokit,
   options: GithubReleaseOptions = {},
+  services?: ProviderServices,
 ): Promise<string[]> {
   const client = octo || new Octokit();
 
   if (options.useTag) {
-    const tags = (await client.paginate(client.rest.repos.listTags, {
-      owner,
-      repo,
-      per_page: 100,
-    })) as TagLike[];
+    const tags = services
+      ? ((await services.github.getRawTags(owner, repo)) as TagLike[])
+      : ((await client.paginate(client.rest.repos.listTags, {
+          owner,
+          repo,
+          per_page: 100,
+        })) as TagLike[]);
     return (tags || []).map((tag) => tag.name || '').filter((name) => name && matches(name, options));
   }
 
-  const releases = (await client.paginate(client.rest.repos.listReleases, {
-    owner,
-    repo,
-    per_page: 100,
-  })) as ReleaseLike[];
+  const releases = services
+    ? ((await services.github.getRawReleases(owner, repo)) as ReleaseLike[])
+    : ((await client.paginate(client.rest.repos.listReleases, {
+        owner,
+        repo,
+        per_page: 100,
+      })) as ReleaseLike[]);
   return (releases || [])
     .filter((release) => !release.draft && !release.prerelease)
     .map((release) => release.tag_name || release.name || '')
@@ -74,8 +80,9 @@ export async function getLatestGithubRelease(
   repo: string,
   octo?: Octokit,
   options: GithubReleaseOptions = {},
+  services?: ProviderServices,
 ): Promise<string> {
-  const versions = await getGithubReleaseVersions(owner, repo, octo, options);
+  const versions = await getGithubReleaseVersions(owner, repo, octo, options, services);
   const stable = versions.filter((version) => !looksPrerelease(version));
   return pickHighestVersion(stable.length > 0 ? stable : versions) || '';
 }

@@ -55577,7 +55577,7 @@ function markFailed(message) {
 }
 const SUMMARY_MARKER = '<!-- melange-updater-summary -->';
 let summaryWritten = false;
-async function writeSummary({ mode, status, updates = {}, pullRequests = [], manualUpdates = [], failedPackages = [], packageErrors = [], }) {
+async function writeSummary({ mode, status, updates = {}, pullRequests = [], manualUpdates = [], failedPackages = [], packageErrors = [], providerMetrics, }) {
     if (!core || !core.summary || !process.env.GITHUB_STEP_SUMMARY)
         return;
     if (summaryWritten)
@@ -55620,6 +55620,10 @@ async function writeSummary({ mode, status, updates = {}, pullRequests = [], man
     if (packageErrors.length > 0) {
         s.addHeading('Errors');
         s.addList(packageErrors.map((e) => `${e.name} (${e.phase}): ${e.message}`));
+    }
+    if (providerMetrics && Object.keys(providerMetrics).length > 0) {
+        s.addHeading('Provider cache');
+        s.addList(Object.entries(providerMetrics).map(([name, value]) => `${name}: ${value}`));
     }
     await s.write({ overwrite: true });
     summaryWritten = true;
@@ -55812,6 +55816,9 @@ function collectRuntimeInputs(argv, env = process.env) {
     const melangeCache = optionalBoolean(firstValue(argv, ['melange-cache', 'melange_cache']) ??
         getInputValue('melange_cache', env) ??
         getInputValue('melange-cache', env), true);
+    const providerCache = optionalBoolean(firstValue(argv, ['provider-cache', 'provider_cache']) ??
+        getInputValue('provider_cache', env) ??
+        getInputValue('provider-cache', env), true);
     return {
         targetRepo,
         token,
@@ -55825,6 +55832,7 @@ function collectRuntimeInputs(argv, env = process.env) {
         githubReviewer,
         melangeVersion,
         melangeCache,
+        providerCache,
     };
 }
 function validateRuntimeInputs(inputs) {
@@ -56291,7 +56299,7 @@ function selectCandidate(candidates, currentVersion, updateCfg, log) {
 function packageRequiresExpectedCommit(pkg) {
     return Boolean(pkg.doc.pipeline?.some((step) => step?.uses === 'git-checkout' && Boolean(step.with?.['expected-commit'])));
 }
-async function discoverPackageUpdate({ name, pkg, octo, releaseMonitorToken, logger, }) {
+async function discoverPackageUpdate({ name, pkg, octo, releaseMonitorToken, logger, services, }) {
     const log = logger || (0, logger_1.createLogger)(`discover:${name}`);
     const updateCfg = (0, updateConfig_1.normalizeKeys)(pkg.doc.update || {});
     if (updateCfg.enabled === false) {
@@ -56332,7 +56340,7 @@ async function discoverPackageUpdate({ name, pkg, octo, releaseMonitorToken, log
             useTag: !!updateCfg.github.use_tag,
             tag_filter_prefix: updateCfg.github.tag_filter_prefix,
             tag_filter_contains: updateCfg.github.tag_filter_contains || updateCfg.github.tag_filter,
-        });
+        }, services);
         selected = selectCandidate(versions.map((rawVersion) => ({
             rawVersion,
             source: 'github',
@@ -56383,6 +56391,7 @@ async function discoverPackageUpdate({ name, pkg, octo, releaseMonitorToken, log
             owner: candidate.owner,
             repo: candidate.repo,
             octo,
+            services,
             packageName: name,
         });
         if (commitSha && !/^[0-9a-fA-F]{7,64}$/.test(commitSha)) {
@@ -56470,6 +56479,7 @@ function writeOutputs(options) {
     setOutput('pull_requests', options.pullRequests);
     setOutput('manual_updates', options.manualUpdates);
     setOutput('failed_packages', options.failedPackages);
+    setOutput('provider_cache_metrics', options.providerMetrics);
 }
 async function main() {
     const argv = (0, minimist_1.default)(process.argv.slice(2));
@@ -56488,12 +56498,15 @@ async function main() {
     const manualUpdates = updateEntries.filter(([, update]) => update.manual);
     if (modeResult.handled) {
         const status = modeResult.packageErrors.length > 0 ? 'failed' : 'success';
+        const providerMetrics = workflowContext.providerServices.getMetrics();
+        logger.info('Provider cache metrics:', providerMetrics);
         await (0, actionUtils_1.writeSummary)({
             mode: modeResult.mode,
             status,
             updates: discovery.updates,
             manualUpdates,
             packageErrors: modeResult.packageErrors,
+            providerMetrics,
         });
         writeOutputs({
             status,
@@ -56501,6 +56514,7 @@ async function main() {
             pullRequests: [],
             manualUpdates,
             failedPackages: [],
+            providerMetrics,
         });
         if (status === 'failed') {
             (0, actionUtils_1.markFailed)(`${modeResult.packageErrors.length} package error(s) occurred.`);
@@ -56511,12 +56525,15 @@ async function main() {
     if (nonManualUpdates.length === 0) {
         logger.info('Only manual updates detected; nothing to auto-apply.');
         const status = discovery.packageErrors.length > 0 ? 'failed' : 'success';
+        const providerMetrics = workflowContext.providerServices.getMetrics();
+        logger.info('Provider cache metrics:', providerMetrics);
         await (0, actionUtils_1.writeSummary)({
             mode: 'manual-only',
             status,
             updates: discovery.updates,
             manualUpdates,
             packageErrors: discovery.packageErrors,
+            providerMetrics,
         });
         writeOutputs({
             status,
@@ -56524,6 +56541,7 @@ async function main() {
             pullRequests: [],
             manualUpdates,
             failedPackages: [],
+            providerMetrics,
         });
         if (status === 'failed') {
             (0, actionUtils_1.markFailed)(`${discovery.packageErrors.length} package error(s) occurred.`);
@@ -56541,6 +56559,8 @@ async function main() {
         logger.warn(`Packages that failed: ${prResult.failedPackages.join(', ')}`);
     }
     const status = allErrors.length === 0 ? 'success' : prResult.pullRequests.length > 0 ? 'partial-failure' : 'failed';
+    const providerMetrics = workflowContext.providerServices.getMetrics();
+    logger.info('Provider cache metrics:', providerMetrics);
     await (0, actionUtils_1.writeSummary)({
         mode: 'pr',
         status,
@@ -56549,6 +56569,7 @@ async function main() {
         manualUpdates,
         failedPackages: prResult.failedPackages,
         packageErrors: allErrors,
+        providerMetrics,
     });
     writeOutputs({
         status,
@@ -56556,6 +56577,7 @@ async function main() {
         pullRequests: prResult.pullRequests,
         manualUpdates,
         failedPackages: prResult.failedPackages,
+        providerMetrics,
     });
     logger.info('Done.');
     if (status !== 'success') {
@@ -57412,11 +57434,23 @@ function resolveTagCommit(repoUrl, tag) {
         return '';
     }
 }
-async function resolveGithubCommit(owner, repo, ref, octo) {
+async function resolveGithubCommit(owner, repo, ref, octo, services) {
+    if (services)
+        return services.github.getCommit(owner, repo, ref);
     const { data } = await octo.rest.repos.getCommit({ owner, repo, ref });
     return data.sha || '';
 }
-async function resolveExpectedCommit({ source, tag, tagCandidates = [], repoUrl, branch, owner, repo, octo, packageName, }) {
+async function resolveTagCommitCached(repoUrl, tag, services) {
+    if (!services)
+        return resolveTagCommit(repoUrl, tag);
+    return services.memoizer.getOrCreate(`git-commit|${(0, git_1.normalizeGitRemote)(repoUrl)}|refs/tags/${tag}`, async () => resolveTagCommit(repoUrl, tag));
+}
+async function resolveBranchHeadCached(repoUrl, branch, services) {
+    if (!services)
+        return resolveBranchHead(repoUrl, branch);
+    return services.memoizer.getOrCreate(`git-commit|${(0, git_1.normalizeGitRemote)(repoUrl)}|refs/heads/${branch}`, async () => resolveBranchHead(repoUrl, branch));
+}
+async function resolveExpectedCommit({ source, tag, tagCandidates = [], repoUrl, branch, owner, repo, octo, services, packageName, }) {
     const tagsToTry = Array.from(new Set([...(tagCandidates || []), tag].filter((value) => Boolean(value))));
     const primaryTag = tag || tagsToTry[0] || '';
     let commitSha = '';
@@ -57424,7 +57458,7 @@ async function resolveExpectedCommit({ source, tag, tagCandidates = [], repoUrl,
     if (source === 'github' && tagsToTry.length && owner && repo) {
         for (const tagName of tagsToTry) {
             try {
-                commitSha = await resolveGithubCommit(owner, repo, tagName, octo);
+                commitSha = await resolveGithubCommit(owner, repo, tagName, octo, services);
                 if (commitSha)
                     return commitSha;
             }
@@ -57432,18 +57466,15 @@ async function resolveExpectedCommit({ source, tag, tagCandidates = [], repoUrl,
                 lastError = error;
             }
         }
-        if (primaryTag && octo.rest.repos.getReleaseByTag) {
+        if (primaryTag) {
             try {
-                const release = await octo.rest.repos.getReleaseByTag({
-                    owner,
-                    repo,
-                    tag: primaryTag,
-                });
-                const target = release.data.target_commitish || '';
+                const target = services
+                    ? await services.github.getReleaseTarget(owner, repo, primaryTag)
+                    : (await octo.rest.repos.getReleaseByTag?.({ owner, repo, tag: primaryTag }))?.data.target_commitish || '';
                 if (COMMIT_PATTERN.test(target))
                     return target;
                 if (target) {
-                    commitSha = await resolveGithubCommit(owner, repo, target, octo);
+                    commitSha = await resolveGithubCommit(owner, repo, target, octo, services);
                     if (commitSha)
                         return commitSha;
                 }
@@ -57454,7 +57485,7 @@ async function resolveExpectedCommit({ source, tag, tagCandidates = [], repoUrl,
         }
         const fallbackRepo = `https://github.com/${owner}/${repo}.git`;
         for (const tagName of tagsToTry) {
-            commitSha = resolveTagCommit(fallbackRepo, tagName);
+            commitSha = await resolveTagCommitCached(fallbackRepo, tagName, services);
             if (commitSha)
                 return commitSha;
         }
@@ -57465,13 +57496,13 @@ async function resolveExpectedCommit({ source, tag, tagCandidates = [], repoUrl,
     }
     else if (source === 'git' && repoUrl && tagsToTry.length) {
         for (const tagName of tagsToTry) {
-            commitSha = resolveTagCommit(repoUrl, tagName);
+            commitSha = await resolveTagCommitCached(repoUrl, tagName, services);
             if (commitSha)
                 return commitSha;
         }
     }
     else if (source === 'release-monitor' && repoUrl && branch) {
-        commitSha = resolveBranchHead(repoUrl, branch);
+        commitSha = await resolveBranchHeadCached(repoUrl, branch, services);
     }
     return commitSha;
 }
@@ -57522,6 +57553,375 @@ function getLatestGitTag(repoUrl, opts = {}) {
 
 /***/ }),
 
+/***/ 88548:
+/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
+
+"use strict";
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.GithubResourceProvider = void 0;
+exports.parseNextLink = parseNextLink;
+exports.githubResourceDescriptor = githubResourceDescriptor;
+exports.createProviderServices = createProviderServices;
+const providerTypes_1 = __nccwpck_require__(28816);
+const providerSnapshotStore_1 = __nccwpck_require__(43860);
+const requestMemoizer_1 = __nccwpck_require__(76829);
+function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
+function normalizeBaseUrl(value) {
+    return value.replace(/\/+$/, '');
+}
+function header(headers, name) {
+    if (!headers)
+        return undefined;
+    const value = headers[name.toLowerCase()] ?? headers[name];
+    if (value === undefined)
+        return undefined;
+    return String(value);
+}
+function statusOf(error) {
+    if (!error || typeof error !== 'object')
+        return undefined;
+    const candidate = error;
+    return candidate.status ?? candidate.response?.status;
+}
+function headersOf(error) {
+    if (!error || typeof error !== 'object')
+        return {};
+    return error.response?.headers || {};
+}
+function errorMessage(error) {
+    return error instanceof Error ? error.message : String(error);
+}
+function parseNextLink(value) {
+    if (!value)
+        return undefined;
+    for (const part of value.split(',')) {
+        const match = /<([^>]+)>\s*;\s*rel="?next"?/i.exec(part.trim());
+        if (match)
+            return match[1];
+    }
+    return undefined;
+}
+function githubResourceDescriptor(owner, repo, endpoint, baseUrl) {
+    return {
+        schemaVersion: providerTypes_1.PROVIDER_CACHE_SCHEMA,
+        baseUrl: normalizeBaseUrl(baseUrl),
+        endpoint,
+        owner,
+        repo,
+        perPage: 100,
+        apiVersion: providerTypes_1.GITHUB_API_VERSION,
+        accept: providerTypes_1.GITHUB_ACCEPT,
+    };
+}
+function firstPageUrl(descriptor) {
+    return `${descriptor.baseUrl}/repos/${encodeURIComponent(descriptor.owner)}/${encodeURIComponent(descriptor.repo)}/${descriptor.endpoint}?per_page=${descriptor.perPage}`;
+}
+function validatePageData(endpoint, data) {
+    if (!Array.isArray(data)) {
+        throw new Error(`GitHub ${endpoint} response is not an array.`);
+    }
+    for (const item of data) {
+        if (!item || typeof item !== 'object') {
+            throw new Error(`GitHub ${endpoint} response contains an invalid item.`);
+        }
+    }
+    return data;
+}
+class GithubResourceProvider {
+    client;
+    logger;
+    memoizer;
+    store;
+    cacheEnabled;
+    baseUrl;
+    metrics;
+    maxPages;
+    maxAttempts;
+    maxRateLimitWaitMs;
+    jitterRatio;
+    sleepImpl;
+    now;
+    constructor(options) {
+        this.client = options.client;
+        this.logger = options.logger;
+        this.memoizer = options.memoizer || new requestMemoizer_1.RequestMemoizer();
+        this.metrics = options.metrics || (0, providerTypes_1.createProviderCacheMetrics)();
+        this.cacheEnabled = options.cacheEnabled !== false;
+        this.baseUrl = normalizeBaseUrl(options.baseUrl || 'https://api.github.com');
+        this.maxPages = options.maxPages || providerTypes_1.PROVIDER_CACHE_MAX_PAGES;
+        this.maxAttempts = Math.max(1, options.maxAttempts ?? 3);
+        this.maxRateLimitWaitMs = options.maxRateLimitWaitMs ?? 60_000;
+        this.jitterRatio = options.jitterRatio ?? 0.2;
+        this.sleepImpl = options.sleepImpl || sleep;
+        this.now = options.now || Date.now;
+        this.store =
+            options.store ||
+                new providerSnapshotStore_1.ProviderSnapshotStore({
+                    enabled: this.cacheEnabled,
+                    env: options.env,
+                    logger: this.logger,
+                    onFailure: () => {
+                        this.metrics.cacheFailures += 1;
+                    },
+                });
+    }
+    getMetrics() {
+        return { ...this.metrics, memoizedHits: this.memoizer.memoizedHits };
+    }
+    getRawReleases(owner, repo) {
+        return this.getResource(owner, repo, 'releases');
+    }
+    getRawTags(owner, repo) {
+        return this.getResource(owner, repo, 'tags');
+    }
+    getCommit(owner, repo, ref) {
+        const key = `github-commit|${this.baseUrl}|${owner}/${repo}|${ref}`;
+        return this.memoizer.getOrCreate(key, async () => {
+            const { data } = await this.client.rest.repos.getCommit({ owner, repo, ref });
+            return data.sha || '';
+        });
+    }
+    getReleaseTarget(owner, repo, tag) {
+        const key = `github-release-target|${this.baseUrl}|${owner}/${repo}|${tag}`;
+        return this.memoizer.getOrCreate(key, async () => {
+            const { data } = await this.client.rest.repos.getReleaseByTag({ owner, repo, tag });
+            return data.target_commitish || '';
+        });
+    }
+    getResource(owner, repo, endpoint) {
+        const descriptor = githubResourceDescriptor(owner, repo, endpoint, this.baseUrl);
+        return this.memoizer.getOrCreate(`github-resource|${(0, providerSnapshotStore_1.providerResourceKey)(descriptor)}`, () => this.fetchResource(descriptor));
+    }
+    async fetchResource(descriptor) {
+        const cacheAvailable = this.cacheEnabled && this.store.enabled;
+        const isPublic = cacheAvailable ? await this.repositoryIsPublic(descriptor.owner, descriptor.repo) : false;
+        const persistent = cacheAvailable && isPublic;
+        let snapshot = null;
+        if (persistent) {
+            snapshot = await this.store.restore(descriptor);
+            if (snapshot) {
+                this.metrics.restoredSnapshots += 1;
+            }
+        }
+        const cachedByUrl = new Map((snapshot?.pages || []).map((page) => [page.url, page]));
+        const initialUrl = firstPageUrl(descriptor);
+        let nextUrl = snapshot?.pages[0]?.url || initialUrl;
+        let pages = [];
+        let changed = !snapshot;
+        let restarted = false;
+        let conditionalPages = 0;
+        let notModifiedPages = 0;
+        let downloadedPages = 0;
+        let snapshotSaved = false;
+        while (nextUrl) {
+            if (pages.length >= this.maxPages) {
+                throw new Error(`GitHub ${descriptor.endpoint} response exceeded ${this.maxPages} pages.`);
+            }
+            const cached = cachedByUrl.get(nextUrl);
+            if (cached?.etag || cached?.lastModified)
+                conditionalPages += 1;
+            let result;
+            try {
+                result = await this.requestPage(descriptor, nextUrl, cached);
+            }
+            catch (error) {
+                if (statusOf(error) === 404 && snapshot && !restarted && (nextUrl !== initialUrl || pages.length > 0)) {
+                    this.logger.warn(`Cached ${descriptor.endpoint} pagination for ${descriptor.owner}/${descriptor.repo} is stale; restarting once.`);
+                    restarted = true;
+                    changed = true;
+                    pages = [];
+                    cachedByUrl.clear();
+                    nextUrl = initialUrl;
+                    continue;
+                }
+                throw error;
+            }
+            if (result.notModified) {
+                if (!cached) {
+                    throw new Error('GitHub returned 304 without a cached representation.');
+                }
+                notModifiedPages += 1;
+                const data = validatePageData(descriptor.endpoint, cached.data);
+                const responseNext = parseNextLink(header(result.headers, 'link'));
+                const pageNext = responseNext || cached.nextUrl;
+                if (responseNext && responseNext !== cached.nextUrl)
+                    changed = true;
+                pages.push({ ...cached, nextUrl: pageNext, data });
+            }
+            else {
+                downloadedPages += 1;
+                const data = validatePageData(descriptor.endpoint, result.data);
+                const pageNext = parseNextLink(header(result.headers, 'link'));
+                pages.push({
+                    url: result.url || nextUrl,
+                    nextUrl: pageNext,
+                    etag: header(result.headers, 'etag'),
+                    lastModified: header(result.headers, 'last-modified'),
+                    data,
+                });
+                changed = true;
+            }
+            nextUrl = pages[pages.length - 1].nextUrl;
+        }
+        if (snapshot) {
+            const oldUrls = snapshot.pages.map((page) => page.url).join('\n');
+            const newUrls = pages.map((page) => page.url).join('\n');
+            if (oldUrls !== newUrls)
+                changed = true;
+        }
+        if (persistent && changed) {
+            this.metrics.changedSnapshots += 1;
+            const savedSnapshot = {
+                ...descriptor,
+                resourceKey: (0, providerSnapshotStore_1.providerResourceKey)(descriptor),
+                visibility: 'public',
+                fetchedAt: new Date(this.now()).toISOString(),
+                pages,
+            };
+            if (await this.store.save(descriptor, savedSnapshot)) {
+                this.metrics.savedSnapshots += 1;
+                snapshotSaved = true;
+            }
+        }
+        this.logger.info(`github ${descriptor.endpoint} ${descriptor.owner}/${descriptor.repo}: pages=${pages.length} conditional=${conditionalPages} notModified=${notModifiedPages} downloaded=${downloadedPages} snapshotSaved=${snapshotSaved}`);
+        return pages.flatMap((page) => page.data);
+    }
+    repositoryIsPublic(owner, repo) {
+        const key = `github-visibility|${this.baseUrl}|${owner}/${repo}`;
+        return this.memoizer.getOrCreate(key, async () => {
+            const { data } = await this.client.rest.repos.get({ owner, repo });
+            const isPublic = data.visibility ? data.visibility === 'public' : data.private === false;
+            if (!isPublic) {
+                this.logger.info(`${owner}/${repo} is not public; persistent provider caching is disabled for this repository.`);
+            }
+            return isPublic;
+        });
+    }
+    async requestPage(descriptor, url, cached) {
+        const headers = {
+            accept: descriptor.accept,
+            'x-github-api-version': descriptor.apiVersion,
+        };
+        if (cached?.etag) {
+            headers['if-none-match'] = cached.etag;
+            this.metrics.conditionalRequests += 1;
+        }
+        else if (cached?.lastModified) {
+            headers['if-modified-since'] = cached.lastModified;
+            this.metrics.conditionalRequests += 1;
+        }
+        try {
+            const response = await this.requestWithRetry(url, headers);
+            this.metrics.downloadedPages += 1;
+            return {
+                notModified: false,
+                url: response.url || url,
+                headers: response.headers,
+                data: response.data,
+            };
+        }
+        catch (error) {
+            if (statusOf(error) === 304) {
+                this.metrics.notModifiedResponses += 1;
+                return {
+                    notModified: true,
+                    url,
+                    headers: headersOf(error),
+                };
+            }
+            throw error;
+        }
+    }
+    async requestWithRetry(url, headers) {
+        for (let attempt = 0; attempt < this.maxAttempts; attempt++) {
+            try {
+                return (await this.client.request({
+                    method: 'GET',
+                    url,
+                    headers,
+                }));
+            }
+            catch (error) {
+                const status = statusOf(error);
+                if (status === 304)
+                    throw error;
+                if (!this.isRetryable(error, status))
+                    throw error;
+                const responseHeaders = headersOf(error);
+                if (status === 403 || status === 429 || header(responseHeaders, 'x-ratelimit-remaining') === '0') {
+                    this.metrics.rateLimitedRequests += 1;
+                }
+                if (attempt >= this.maxAttempts - 1)
+                    throw error;
+                const delay = this.retryDelay(attempt, responseHeaders);
+                if (delay > this.maxRateLimitWaitMs) {
+                    throw new Error(`GitHub rate limit requires waiting ${Math.ceil(delay / 1000)}s, exceeding the configured limit.`);
+                }
+                await this.sleepImpl(delay);
+            }
+        }
+        throw new Error('GitHub request retry loop exhausted.');
+    }
+    isRetryable(error, status) {
+        if (!status)
+            return true;
+        if (status === 408 || status === 429 || status === 500 || status === 502 || status === 503 || status === 504) {
+            return true;
+        }
+        if (status === 403) {
+            const responseHeaders = headersOf(error);
+            return (Boolean(header(responseHeaders, 'retry-after')) ||
+                header(responseHeaders, 'x-ratelimit-remaining') === '0' ||
+                /secondary rate limit/i.test(errorMessage(error)));
+        }
+        return false;
+    }
+    retryDelay(attempt, responseHeaders) {
+        const retryAfter = header(responseHeaders, 'retry-after');
+        if (retryAfter) {
+            const seconds = Number(retryAfter);
+            if (Number.isFinite(seconds) && seconds >= 0)
+                return seconds * 1000;
+            const date = Date.parse(retryAfter);
+            if (!Number.isNaN(date))
+                return Math.max(0, date - this.now());
+        }
+        if (header(responseHeaders, 'x-ratelimit-remaining') === '0') {
+            const reset = Number(header(responseHeaders, 'x-ratelimit-reset') || 0);
+            if (Number.isFinite(reset) && reset > 0) {
+                return Math.max(0, reset * 1000 - this.now());
+            }
+        }
+        const base = 1000 * Math.pow(2, attempt);
+        return Math.round(base + base * this.jitterRatio * Math.random());
+    }
+}
+exports.GithubResourceProvider = GithubResourceProvider;
+function createProviderServices(options) {
+    const memoizer = new requestMemoizer_1.RequestMemoizer();
+    const metrics = (0, providerTypes_1.createProviderCacheMetrics)();
+    const github = new GithubResourceProvider({
+        client: options.client,
+        logger: options.logger,
+        memoizer,
+        metrics,
+        cacheEnabled: options.cacheEnabled,
+        baseUrl: options.baseUrl,
+        env: options.env,
+    });
+    return {
+        memoizer,
+        github,
+        getMetrics: () => github.getMetrics(),
+    };
+}
+
+
+/***/ }),
+
 /***/ 94005:
 /***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
 
@@ -57546,21 +57946,25 @@ function matches(value, options) {
         return false;
     return true;
 }
-async function getGithubReleaseVersions(owner, repo, octo, options = {}) {
+async function getGithubReleaseVersions(owner, repo, octo, options = {}, services) {
     const client = octo || new rest_1.Octokit();
     if (options.useTag) {
-        const tags = (await client.paginate(client.rest.repos.listTags, {
+        const tags = services
+            ? (await services.github.getRawTags(owner, repo))
+            : (await client.paginate(client.rest.repos.listTags, {
+                owner,
+                repo,
+                per_page: 100,
+            }));
+        return (tags || []).map((tag) => tag.name || '').filter((name) => name && matches(name, options));
+    }
+    const releases = services
+        ? (await services.github.getRawReleases(owner, repo))
+        : (await client.paginate(client.rest.repos.listReleases, {
             owner,
             repo,
             per_page: 100,
         }));
-        return (tags || []).map((tag) => tag.name || '').filter((name) => name && matches(name, options));
-    }
-    const releases = (await client.paginate(client.rest.repos.listReleases, {
-        owner,
-        repo,
-        per_page: 100,
-    }));
     return (releases || [])
         .filter((release) => !release.draft && !release.prerelease)
         .map((release) => release.tag_name || release.name || '')
@@ -57569,10 +57973,285 @@ async function getGithubReleaseVersions(owner, repo, octo, options = {}) {
 function looksPrerelease(version) {
     return /(?:alpha|beta|rc|dev|preview|snapshot|nightly)(?:[._+-]?\d|$)/i.test(version);
 }
-async function getLatestGithubRelease(owner, repo, octo, options = {}) {
-    const versions = await getGithubReleaseVersions(owner, repo, octo, options);
+async function getLatestGithubRelease(owner, repo, octo, options = {}, services) {
+    const versions = await getGithubReleaseVersions(owner, repo, octo, options, services);
     const stable = versions.filter((version) => !looksPrerelease(version));
     return (0, version_1.pickHighestVersion)(stable.length > 0 ? stable : versions) || '';
+}
+
+
+/***/ }),
+
+/***/ 43860:
+/***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
+
+"use strict";
+
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+var __importDefault = (this && this.__importDefault) || function (mod) {
+    return (mod && mod.__esModule) ? mod : { "default": mod };
+};
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.ProviderSnapshotStore = void 0;
+exports.providerResourceKey = providerResourceKey;
+exports.providerResourcePrefix = providerResourcePrefix;
+exports.defaultProviderCacheRoot = defaultProviderCacheRoot;
+exports.validateProviderSnapshot = validateProviderSnapshot;
+const crypto_1 = __importDefault(__nccwpck_require__(76982));
+const fs_1 = __importDefault(__nccwpck_require__(79896));
+const path_1 = __importDefault(__nccwpck_require__(16928));
+const actionsCache = __importStar(__nccwpck_require__(5116));
+const providerTypes_1 = __nccwpck_require__(28816);
+const SNAPSHOT_FILE = 'snapshot.json';
+const defaultCacheService = {
+    isAvailable: () => actionsCache.isFeatureAvailable(),
+    restore: (paths, key, restoreKeys) => actionsCache.restoreCache(paths, key, restoreKeys),
+    save: (paths, key) => actionsCache.saveCache(paths, key),
+};
+function sha256(value) {
+    return crypto_1.default.createHash('sha256').update(value).digest('hex');
+}
+function canonicalDescriptor(descriptor) {
+    return JSON.stringify({
+        schemaVersion: descriptor.schemaVersion,
+        baseUrl: descriptor.baseUrl,
+        endpoint: descriptor.endpoint,
+        owner: descriptor.owner,
+        repo: descriptor.repo,
+        perPage: descriptor.perPage,
+        apiVersion: descriptor.apiVersion,
+        accept: descriptor.accept,
+    });
+}
+function providerResourceKey(descriptor) {
+    return sha256(canonicalDescriptor(descriptor));
+}
+function providerResourcePrefix(descriptor) {
+    return `provider-cache-v${providerTypes_1.PROVIDER_CACHE_SCHEMA}-${providerResourceKey(descriptor)}-`;
+}
+function defaultProviderCacheRoot(env, cacheAvailable) {
+    if (env.RUNNER_TEMP && cacheAvailable) {
+        return path_1.default.join(env.RUNNER_TEMP, 'provider-cache');
+    }
+    const base = env.XDG_CACHE_HOME || path_1.default.join(env.HOME || process.cwd(), '.cache');
+    return path_1.default.join(base, 'melange-updater', 'providers');
+}
+function errorMessage(error) {
+    return error instanceof Error ? error.message : String(error);
+}
+function sameUrlOrigin(url, baseUrl) {
+    try {
+        return new URL(url).origin === new URL(baseUrl).origin;
+    }
+    catch (_) {
+        return false;
+    }
+}
+function validateProviderSnapshot(value, descriptor) {
+    if (!value || typeof value !== 'object')
+        throw new Error('snapshot is not an object');
+    const snapshot = value;
+    if (snapshot.schemaVersion !== providerTypes_1.PROVIDER_CACHE_SCHEMA)
+        throw new Error('snapshot schema mismatch');
+    if (snapshot.resourceKey !== providerResourceKey(descriptor)) {
+        throw new Error('snapshot resource key mismatch');
+    }
+    if (snapshot.visibility !== 'public')
+        throw new Error('snapshot is not marked public');
+    if (snapshot.baseUrl !== descriptor.baseUrl)
+        throw new Error('snapshot base URL mismatch');
+    if (snapshot.endpoint !== descriptor.endpoint)
+        throw new Error('snapshot endpoint mismatch');
+    if (snapshot.owner !== descriptor.owner || snapshot.repo !== descriptor.repo) {
+        throw new Error('snapshot repository mismatch');
+    }
+    if (snapshot.perPage !== descriptor.perPage)
+        throw new Error('snapshot page size mismatch');
+    if (snapshot.apiVersion !== descriptor.apiVersion)
+        throw new Error('snapshot API version mismatch');
+    if (snapshot.accept !== descriptor.accept)
+        throw new Error('snapshot Accept header mismatch');
+    if (typeof snapshot.fetchedAt !== 'string' || Number.isNaN(Date.parse(snapshot.fetchedAt))) {
+        throw new Error('snapshot timestamp is invalid');
+    }
+    if (!Array.isArray(snapshot.pages) || snapshot.pages.length === 0) {
+        throw new Error('snapshot has no pages');
+    }
+    if (snapshot.pages.length > providerTypes_1.PROVIDER_CACHE_MAX_PAGES) {
+        throw new Error('snapshot has too many pages');
+    }
+    for (const page of snapshot.pages) {
+        if (!page || typeof page !== 'object')
+            throw new Error('snapshot page is invalid');
+        if (typeof page.url !== 'string' || !sameUrlOrigin(page.url, descriptor.baseUrl)) {
+            throw new Error('snapshot page URL is invalid');
+        }
+        if (page.nextUrl !== undefined) {
+            if (typeof page.nextUrl !== 'string' || !sameUrlOrigin(page.nextUrl, descriptor.baseUrl)) {
+                throw new Error('snapshot next-page URL is invalid');
+            }
+        }
+        if (page.etag !== undefined && typeof page.etag !== 'string') {
+            throw new Error('snapshot ETag is invalid');
+        }
+        if (page.lastModified !== undefined && typeof page.lastModified !== 'string') {
+            throw new Error('snapshot Last-Modified value is invalid');
+        }
+        if (!Array.isArray(page.data))
+            throw new Error('snapshot page data is invalid');
+    }
+    return snapshot;
+}
+class ProviderSnapshotStore {
+    enabled;
+    root;
+    service;
+    logger;
+    onFailure;
+    snapshotId;
+    constructor(options) {
+        this.enabled = options.enabled;
+        this.service = options.service || defaultCacheService;
+        this.logger = options.logger;
+        this.onFailure = options.onFailure || (() => undefined);
+        const cacheAvailable = this.safeAvailable();
+        this.root = options.root || defaultProviderCacheRoot(options.env || process.env, cacheAvailable);
+        const runId = (options.env || process.env).GITHUB_RUN_ID || String(Date.now());
+        this.snapshotId = options.snapshotId || (() => `${runId}-${crypto_1.default.randomUUID()}`);
+    }
+    async restore(descriptor) {
+        if (!this.enabled)
+            return null;
+        const dir = this.resourceDir(descriptor);
+        const prefix = providerResourcePrefix(descriptor);
+        try {
+            if (this.service.isAvailable()) {
+                fs_1.default.rmSync(dir, { recursive: true, force: true });
+                const key = await this.service.restore([dir], prefix, [prefix]);
+                if (!key || !key.startsWith(prefix)) {
+                    return null;
+                }
+            }
+            const file = path_1.default.join(dir, SNAPSHOT_FILE);
+            if (!fs_1.default.existsSync(file))
+                return null;
+            if (fs_1.default.statSync(file).size > providerTypes_1.PROVIDER_CACHE_MAX_BYTES) {
+                throw new Error('snapshot exceeds the size limit');
+            }
+            const parsed = JSON.parse(fs_1.default.readFileSync(file, 'utf8'));
+            return validateProviderSnapshot(parsed, descriptor);
+        }
+        catch (error) {
+            this.failure(`Provider cache restore failed: ${errorMessage(error)}`);
+            fs_1.default.rmSync(dir, { recursive: true, force: true });
+            return null;
+        }
+    }
+    async save(descriptor, snapshot) {
+        if (!this.enabled)
+            return false;
+        const dir = this.resourceDir(descriptor);
+        const serialized = `${JSON.stringify(snapshot)}\n`;
+        try {
+            if (Buffer.byteLength(serialized, 'utf8') > providerTypes_1.PROVIDER_CACHE_MAX_BYTES) {
+                throw new Error('snapshot exceeds the size limit');
+            }
+            validateProviderSnapshot(snapshot, descriptor);
+            fs_1.default.rmSync(dir, { recursive: true, force: true });
+            fs_1.default.mkdirSync(dir, { recursive: true });
+            const file = path_1.default.join(dir, SNAPSHOT_FILE);
+            const temporary = `${file}.tmp`;
+            fs_1.default.writeFileSync(temporary, serialized, { encoding: 'utf8', mode: 0o600 });
+            fs_1.default.renameSync(temporary, file);
+            if (this.service.isAvailable()) {
+                const key = `${providerResourcePrefix(descriptor)}${this.snapshotId()}`;
+                await this.service.save([dir], key);
+            }
+            return true;
+        }
+        catch (error) {
+            this.failure(`Provider cache save failed: ${errorMessage(error)}`);
+            return false;
+        }
+    }
+    resourceDir(descriptor) {
+        return path_1.default.join(this.root, providerResourceKey(descriptor));
+    }
+    safeAvailable() {
+        try {
+            return this.service.isAvailable();
+        }
+        catch (_) {
+            return false;
+        }
+    }
+    failure(message) {
+        this.onFailure();
+        this.logger.warn(`${message}; continuing without the restored snapshot.`);
+    }
+}
+exports.ProviderSnapshotStore = ProviderSnapshotStore;
+
+
+/***/ }),
+
+/***/ 28816:
+/***/ ((__unused_webpack_module, exports) => {
+
+"use strict";
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.PROVIDER_CACHE_MAX_BYTES = exports.PROVIDER_CACHE_MAX_PAGES = exports.PROVIDER_CACHE_SCHEMA = exports.GITHUB_ACCEPT = exports.GITHUB_API_VERSION = void 0;
+exports.createProviderCacheMetrics = createProviderCacheMetrics;
+exports.GITHUB_API_VERSION = '2022-11-28';
+exports.GITHUB_ACCEPT = 'application/vnd.github+json';
+exports.PROVIDER_CACHE_SCHEMA = 1;
+exports.PROVIDER_CACHE_MAX_PAGES = 100;
+exports.PROVIDER_CACHE_MAX_BYTES = 25 * 1024 * 1024;
+function createProviderCacheMetrics() {
+    return {
+        memoizedHits: 0,
+        restoredSnapshots: 0,
+        conditionalRequests: 0,
+        notModifiedResponses: 0,
+        downloadedPages: 0,
+        changedSnapshots: 0,
+        savedSnapshots: 0,
+        cacheFailures: 0,
+        rateLimitedRequests: 0,
+    };
 }
 
 
@@ -57665,6 +58344,47 @@ async function getLatestReleaseVersion(identifier, opts = {}) {
 
 /***/ }),
 
+/***/ 76829:
+/***/ ((__unused_webpack_module, exports) => {
+
+"use strict";
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.RequestMemoizer = void 0;
+/**
+ * Per-action-invocation request coalescing. Results and failures are retained
+ * for this run only so repeated packages do not repeat the same upstream call.
+ */
+class RequestMemoizer {
+    values = new Map();
+    hits = 0;
+    getOrCreate(key, factory) {
+        const existing = this.values.get(key);
+        if (existing) {
+            this.hits += 1;
+            return existing;
+        }
+        let promise;
+        try {
+            promise = Promise.resolve(factory());
+        }
+        catch (error) {
+            // Retain the rejection for the remainder of this run to avoid a
+            // rate-limited resource being retried once per package.
+            promise = Promise.reject(error);
+        }
+        this.values.set(key, promise);
+        return promise;
+    }
+    get memoizedHits() {
+        return this.hits;
+    }
+}
+exports.RequestMemoizer = RequestMemoizer;
+
+
+/***/ }),
+
 /***/ 52376:
 /***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
 
@@ -57680,14 +58400,17 @@ const rest_1 = __nccwpck_require__(39380);
 const redaction_1 = __nccwpck_require__(13862);
 const logger_1 = __nccwpck_require__(11227);
 const melangeInstaller_1 = __nccwpck_require__(63008);
+const githubConditionalClient_1 = __nccwpck_require__(88548);
 function createWorkflowContext(inputs) {
     const logger = (0, logger_1.createLogger)('workflow');
     const absRepoPath = path_1.default.resolve(process.cwd(), inputs.repoPath);
     logger.info('Repository path:', absRepoPath);
     (0, redaction_1.registerSecret)(inputs.token);
     (0, redaction_1.registerSecret)(inputs.releaseMonitorToken);
+    const baseUrl = process.env.GITHUB_API_URL || 'https://api.github.com';
     const octo = new rest_1.Octokit({
         auth: inputs.token,
+        baseUrl,
         request: { timeout: 20_000 },
     });
     return {
@@ -57700,6 +58423,13 @@ function createWorkflowContext(inputs) {
             logger: (0, logger_1.createLogger)('melange'),
             requestedVersion: inputs.melangeVersion,
             cacheEnabled: inputs.melangeCache,
+            env: process.env,
+        }),
+        providerServices: (0, githubConditionalClient_1.createProviderServices)({
+            client: octo,
+            logger: (0, logger_1.createLogger)('providers'),
+            cacheEnabled: inputs.providerCache,
+            baseUrl,
             env: process.env,
         }),
     };
@@ -57747,6 +58477,7 @@ async function discoverUpdates(ctx, inputs) {
                 octo: ctx.octo,
                 releaseMonitorToken: inputs.releaseMonitorToken,
                 logger: pkgLogger,
+                services: ctx.providerServices,
             });
             if (update) {
                 updates[name] = update;
