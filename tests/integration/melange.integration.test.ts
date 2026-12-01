@@ -1,7 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import yaml from 'js-yaml';
+import { load } from 'js-yaml';
 import { Octokit } from '@octokit/rest';
 import { afterAll, describe, expect, it } from 'vitest';
 import { bumpWithMelangeTool } from '../../src/integrations/melange';
@@ -37,7 +37,7 @@ describe('Melange binary integration', () => {
       getBinary: () => installer.getBinary(),
     });
 
-    const doc = yaml.load(fs.readFileSync(file, 'utf8')) as any;
+    const doc = load(fs.readFileSync(file, 'utf8')) as any;
     expect(doc.package.version).toBe('1.2.3');
     expect(doc.package.epoch).toBe(0);
     const checkout = doc.pipeline.find((step: any) => step?.uses === 'git-checkout');
