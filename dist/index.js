@@ -29667,6 +29667,23 @@ function markFailed(message) {
 }
 var SUMMARY_MARKER = "<!-- melange-updater-summary -->";
 var summaryWritten = false;
+function escapeHtml(value) {
+  return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+function pullRequestLabel(url2) {
+  try {
+    const path23 = new URL(url2).pathname.replace(/^\/+|\/+$/g, "");
+    if (path23) return path23;
+  } catch (_2) {
+  }
+  return url2;
+}
+function pullRequestCell(pullRequest) {
+  if (!pullRequest) return "";
+  const label = escapeHtml(pullRequestLabel(pullRequest.url));
+  const link = pullRequest.url ? `<a href="${escapeHtml(pullRequest.url)}">${label}</a>` : label;
+  return pullRequest.status ? `${link} (${escapeHtml(pullRequest.status)})` : link;
+}
 async function writeSummary({
   mode,
   status,
@@ -29681,6 +29698,21 @@ async function writeSummary({
   if (summaryWritten) return;
   const s = summary;
   const updateEntries = Object.entries(updates || {});
+  const pullRequestsByName = new Map(pullRequests.map((pullRequest) => [pullRequest.name, pullRequest]));
+  const updateNames = new Set(updateEntries.map(([name]) => name));
+  const tableRows = updateEntries.map(([name, update3]) => [
+    name,
+    update3.from || "",
+    update3.to || "",
+    update3.manual ? "yes" : "no",
+    update3.commit || "",
+    pullRequestCell(pullRequestsByName.get(name))
+  ]);
+  for (const pullRequest of pullRequests) {
+    if (!updateNames.has(pullRequest.name)) {
+      tableRows.push([pullRequest.name, "", "", "", "", pullRequestCell(pullRequest)]);
+    }
+  }
   s.addRaw(`${SUMMARY_MARKER}
 `);
   s.addHeading("Melange updater");
@@ -29690,23 +29722,20 @@ async function writeSummary({
   if (mode) s.addRaw(`Mode: ${mode}
 
 `);
-  if (updateEntries.length > 0) {
+  if (tableRows.length > 0) {
     s.addTable([
       [
         { data: "Package", header: true },
         { data: "From", header: true },
         { data: "To", header: true },
         { data: "Manual", header: true },
-        { data: "Commit", header: true }
+        { data: "Commit", header: true },
+        { data: "Pull request", header: true }
       ],
-      ...updateEntries.map(([name, u]) => [name, u.from || "", u.to || "", u.manual ? "yes" : "no", u.commit || ""])
+      ...tableRows
     ]);
   } else {
     s.addRaw("No updates detected.\n\n");
-  }
-  if (pullRequests.length > 0) {
-    s.addHeading("Pull requests");
-    s.addList(pullRequests.map((p) => `${p.name} (${p.status}): ${p.url}`));
   }
   if (manualUpdates.length > 0) {
     s.addHeading("Manual updates");

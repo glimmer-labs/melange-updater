@@ -53,6 +53,27 @@ interface WriteSummaryInput {
 const SUMMARY_MARKER = '<!-- melange-updater-summary -->';
 let summaryWritten = false;
 
+function escapeHtml(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function pullRequestLabel(url: string): string {
+  try {
+    const path = new URL(url).pathname.replace(/^\/+|\/+$/g, '');
+    if (path) return path;
+  } catch (_) {
+    // Fall back to the original value for relative or malformed URLs.
+  }
+  return url;
+}
+
+function pullRequestCell(pullRequest?: SummaryPullRequest): string {
+  if (!pullRequest) return '';
+  const label = escapeHtml(pullRequestLabel(pullRequest.url));
+  const link = pullRequest.url ? `<a href="${escapeHtml(pullRequest.url)}">${label}</a>` : label;
+  return pullRequest.status ? `${link} (${escapeHtml(pullRequest.status)})` : link;
+}
+
 export async function writeSummary({
   mode,
   status,
@@ -67,13 +88,28 @@ export async function writeSummary({
   if (summaryWritten) return;
   const s = core.summary;
   const updateEntries = Object.entries(updates || {});
+  const pullRequestsByName = new Map(pullRequests.map((pullRequest) => [pullRequest.name, pullRequest]));
+  const updateNames = new Set(updateEntries.map(([name]) => name));
+  const tableRows: string[][] = updateEntries.map(([name, update]) => [
+    name,
+    update.from || '',
+    update.to || '',
+    update.manual ? 'yes' : 'no',
+    update.commit || '',
+    pullRequestCell(pullRequestsByName.get(name)),
+  ]);
+  for (const pullRequest of pullRequests) {
+    if (!updateNames.has(pullRequest.name)) {
+      tableRows.push([pullRequest.name, '', '', '', '', pullRequestCell(pullRequest)]);
+    }
+  }
 
   s.addRaw(`${SUMMARY_MARKER}\n`);
   s.addHeading('Melange updater');
   if (status) s.addRaw(`Status: ${status}\n\n`);
   if (mode) s.addRaw(`Mode: ${mode}\n\n`);
 
-  if (updateEntries.length > 0) {
+  if (tableRows.length > 0) {
     s.addTable([
       [
         { data: 'Package', header: true },
@@ -81,16 +117,12 @@ export async function writeSummary({
         { data: 'To', header: true },
         { data: 'Manual', header: true },
         { data: 'Commit', header: true },
+        { data: 'Pull request', header: true },
       ],
-      ...updateEntries.map(([name, u]) => [name, u.from || '', u.to || '', u.manual ? 'yes' : 'no', u.commit || '']),
+      ...tableRows,
     ]);
   } else {
     s.addRaw('No updates detected.\n\n');
-  }
-
-  if (pullRequests.length > 0) {
-    s.addHeading('Pull requests');
-    s.addList(pullRequests.map((p) => `${p.name} (${p.status}): ${p.url}`));
   }
 
   if (manualUpdates.length > 0) {
