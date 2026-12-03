@@ -224,6 +224,6 @@ export class ProviderSnapshotStore implements SnapshotStoreLike {
 
   private failure(message: string): void {
     this.onFailure();
-    this.logger.warn(`${message}; continuing without the restored snapshot.`);
+    this.logger.warn(`${message}; continuing without the cache.`);
   }
 }
